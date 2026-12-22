@@ -91,8 +91,9 @@ export async function tileRenderer(job, paint) {
   const { fractalId, preset, width, height, cap } = job;
   const depth = gpuDepthMode(preset, height);
   const log = scaleLog(preset);
+  // The deep shader starts exactly at the seahorse, even for nearby pins.
   const gpuEligible = depth && cap <= ITERATION_LIMIT && (depth === "deep" || log >= -92)
-    && !(preset.pinned && log < -48);
+    && !(preset.pinned && (depth === "deep" || log < -48));
   // Tiny CPU crops should not walk every column of each intersecting row.
   // Share the focal probes with WebGL so a lost context can't change colors.
   const seahorse = fractalId === "mandelbrot" && !preset.pinned && log < -26;

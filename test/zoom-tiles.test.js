@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { escapeBand, presetById, FRACTALS, autoZoomTarget } from "../src/fractals.js";
-import { autoZoomPath, scaleLog } from "../src/fractal-view.js";
+import { autoZoomPath, gpuDepthMode, scaleLog } from "../src/fractal-view.js";
 import { planPlate, position, zoomCap } from "../src/zoom-runtime.js";
 import { paintEscape, paletteWindow } from "../src/palettes.js";
 import { TileCursor, tileRenderer, cpuPreset } from "../src/zoom-tiles.js";
@@ -121,6 +121,21 @@ test("the production path preserves both pin words and uses a local reference at
   const {backend,view} = await samplePlate("mandelbrot",20*Math.log2(10),pin);
   assert.equal(view.centerXLo,pin.xLo);
   assert.equal(backend,"extended");
+});
+
+test("GPU availability cannot snap a nearby pin to the seahorse reference", async () => {
+  const {x, y, xLo, yLo} = autoZoomTarget("mandelbrot", job.preset);
+  const paint = () => ({
+    getContext: () => ({isContextLost: () => false, getError: () => 0, NO_ERROR: 0}),
+    transferToImageBitmap: () => ({}),
+  });
+  for (const scale of [2 ** -30, 2 ** -48]) {
+    const preset = {centerX: x, centerY: y, centerXLo: xLo + .0009 * scale, centerYLo: yLo, scale, pinned: true};
+    assert.equal(gpuDepthMode(preset, 1080), "deep");
+    const render = await tileRenderer({...job, width: 1920, height: 1080, preset}, paint);
+    const result = render({x: 959, y: 539, width: 2, height: 2});
+    assert.equal(result.backend, "extended");
+  }
 });
 
 test("new tiles at two depths beyond each preset floor and beyond the old seahorse iteration clamp", async () => {
