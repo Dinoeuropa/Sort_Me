@@ -65,7 +65,7 @@ test("the glide control is labeled Autopilot", () => {
   assert.match(fractalsJs, /Autopilot then dives/);
   assert.doesNotMatch(fractalsJs, /Deep zoom then dives/);
   const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  assert.match(readme, /Autopilot on those four/);
+  assert.match(readme, /\*\*Autopilot\*\* on Mandelbrot, Julia, Burning Ship or Newton/);
   assert.doesNotMatch(readme, /Deep zoom on those four/);
 });
 

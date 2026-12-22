@@ -50,7 +50,9 @@ After **Draw**, use **Autopilot** on Mandelbrot, Julia, Burning Ship or Newton. 
 
 **Zoom in speed** sets a constant time per doubling. At the default 50, magnification doubles about every 2.32 seconds. Changes apply immediately. Paused and hidden time doesn't count. A late frame doesn't slow the camera. The live view is separate from the prerecorded films.
 
-The panel renders at least 1,080 rows internally during playback. Workers render ahead, using WebGL2 when available and CPU sampling otherwise. At extreme depths they refine the target using fixed-point arithmetic or use the exact input coordinates of a pin. The camera has no preset endpoint, but available memory, computation and numeric representation still matter. **Reduced detail** means the current image doesn't supply a fresh sample for every output pixel. If the next image can't be produced, **Retry zoom** tries to continue at the held depth.
+The panel renders at least 1,080 rows internally during playback. Workers render ahead, using WebGL2 when available and CPU sampling otherwise. At extreme depths they refine the target using fixed-point arithmetic or use the exact input coordinates of a pin. When the manual renderer can no longer represent the view, pause, resume and reset remain available, but dragging, manual zoom and changing the pin do not.
+
+The camera has no preset endpoint, but available memory, computation and numeric representation still matter. **Reduced detail** means the current image doesn't supply a sample for every output pixel. If an off-center target moves outside the available image, the display can hold until new work arrives. If the next image can't be produced, **Retry zoom** tries to continue at the held depth.
 
 See the [measurement report](docs/continuous-zoom-results.md) for tested limits and outstanding performance checks.
 
