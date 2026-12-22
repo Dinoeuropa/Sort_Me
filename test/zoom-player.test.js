@@ -157,6 +157,33 @@ test("stop when only a single source pixel remains instead of reporting fictitio
   assert.equal(player.failed,true);
 });
 
+test("retry at the last usable pixel waits for a replacement and resumes without catch-up", () => {
+  const {player, work, errors} = harness();
+  const lastUsable = 1000 * Math.log2(2160) / rate(50) - 1;
+  const shown = player.frame(lastUsable, dest);
+  const held = player.displayed;
+  player.frame(lastUsable + 16, dest);
+  assert.equal(errors.length, 1);
+  player.resume(30000);
+  assert.deepEqual(player.frame(30016, dest), shown);
+  const replacement = player.pending;
+  assert.equal(errors.length, 1, "the retry must not exhaust the old source again");
+  assert.deepEqual(replacement.at, held);
+  assert.ok(replacement.span > 0);
+  player.clock.change(30100, 100, player.clock.paused);
+  assert.deepEqual(player.frame(30400, dest), shown);
+  assert.equal(player.pending, replacement);
+  assert.deepEqual(player.clock.at, held);
+  work.at(-1).done(30500);
+  player.frame(30510, dest);
+  assert.equal(player.current, replacement);
+  assert.equal(distance(player.displayed, held), 0);
+  assert.ok(Math.abs(distance(player.pending.at, held) - replacement.span) < 1e-9);
+  player.frame(30526, dest);
+  assert.ok(Math.abs(distance(player.displayed, held) - .016 * rate(100)) < 1e-9);
+  assert.equal(errors.length, 1);
+});
+
 test("replanning a resize prioritizes the new viewport, not a far future view", () => {
   const {player, work} = harness();
   player.frame(0,dest);

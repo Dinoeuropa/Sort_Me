@@ -81,14 +81,16 @@ export class ZoomPlayer {
 
   pause(now) {
     this.clock.change(now, this.clock.speed, true);
+    this.retrying = false;
     this.invalidate();
   }
 
   resume(now) {
     this.invalidate();
+    this.retrying = Boolean(this.failed);
     this.failed = false;
     this.last = now;
-    this.clock.change(now, this.clock.speed, false);
+    this.clock.change(now, this.clock.speed, this.retrying);
   }
 
   stop(error) {
@@ -100,7 +102,7 @@ export class ZoomPlayer {
   }
 
   request(now, dest) {
-    const still = this.clock.paused;
+    const still = this.clock.paused && !this.retrying;
     if (this.pending || this.future.length >= 2 || (still && this.refined)) return;
     const tail = this.future.at(-1) ?? this.current;
     let at = tail.at ? offset(tail.at, tail.span) : this.clock.at;
@@ -159,6 +161,16 @@ export class ZoomPlayer {
     try {
       if (this.dest && (dest.width !== this.dest.width || dest.height !== this.dest.height)) this.invalidate();
       this.dest = dest;
+      // A retry needs a moving plate at the held depth. Start its clock
+      // only when we can actually display that plate, even after visibility changes.
+      if (this.retrying) {
+        this.clock.paused = true;
+        this.clock.at = this.displayed ?? this.clock.at;
+        if (this.future.length) {
+          this.retrying = false;
+          this.clock.change(now, this.clock.speed, false);
+        }
+      }
       const at = this.clock.tick(now);
       const view = viewAt(this.path, at);
       while (this.future.length && distance(at, this.future[0].at) >= -1e-10) {
