@@ -18,6 +18,28 @@ function draw(ctx, plate, rect) {
   ctx.drawImage(plate.canvas, sx, sy, sw, sh, dx, dy, dw, dh);
 }
 
+// Only sweep through contiguous completed rows. Blend the moving edge into
+// the previous image: adjacent views can differ in palette and sharpness.
+function drawProgress(ctx, plate, rect) {
+  const {sx, sy, sw, sh, dx, dy, dw, dh} = rect;
+  const scale = dh / sh;
+  const end = (plate.rows - sy) * scale;
+  const band = (a, b) => {
+    const bottom = Math.min(b, dh);
+    if (bottom <= a) return;
+    ctx.drawImage(plate.canvas, sx, sy + a / scale, sw, (bottom - a) / scale,
+      dx, dy + a, dw, bottom - a);
+  };
+  const start = Math.max(0, end - 96);
+  band(0, start);
+  const step = (end - start) / 16;
+  for (let i = 0; i < 16 && start + step * i < dh; i++) {
+    ctx.globalAlpha = (15.5 - i) / 16;
+    band(start + step * i, start + step * (i + 1));
+  }
+  ctx.globalAlpha = 1;
+}
+
 /** One camera, a complete base image, two future views and one transparent
  * work surface. A tile is drawn in its job's coordinates, never the camera's. */
 export class ZoomPlayer {
@@ -86,8 +108,7 @@ export class ZoomPlayer {
     else if (!tail.at) {
       const headroom = Math.log2(Math.min(tail.canvas.height / dest.height, tail.canvas.width / dest.width));
       at = offset(at, Math.max(0, Math.min(headroom, travel(this.clock.speed, 2 * this.latency))));
-    }
-    else if (distance(at, this.clock.at) < 0) {
+    } else if (distance(at, this.clock.at) < 0) {
       // Skip obsolete work, not elapsed camera time. A slow worker should
       // render where the camera will be when it finishes.
       at = offset(this.clock.at, travel(this.clock.speed, Math.min(1200, this.latency)));
@@ -102,14 +123,21 @@ export class ZoomPlayer {
     canvas.height = plan.height;
     const ctx = canvas.getContext("2d");
     if (!ctx || ctx.isContextLost?.()) throw new Error("Unable to allocate zoom surface");
-    const plate = this.pending = { ...plan, canvas, cap, received: 0, born: now };
+    const plate = this.pending = { ...plan, canvas, cap, rows: 0, born: now };
+    const bands = new Map();
     const receive = (tile, data) => {
       try {
         if (this.pending !== plate) return;
         if (data.bitmap) ctx.drawImage(data.bitmap, tile.x, tile.y);
         else ctx.putImageData(new ImageData(data.pixels, tile.width, tile.height), tile.x, tile.y);
         if (ctx.isContextLost?.()) throw new Error("Zoom surface lost");
-        plate.received++;
+        const width = (bands.get(tile.y)?.width ?? 0) + tile.width;
+        bands.set(tile.y, {width, height:tile.height});
+        while (bands.get(plate.rows)?.width === plate.width) {
+          const row = plate.rows;
+          plate.rows += bands.get(row).height;
+          bands.delete(row);
+        }
         plate.backend = data.backend;
       } finally {
         data.bitmap?.close();
@@ -151,10 +179,10 @@ export class ZoomPlayer {
       draw(ctx, this.current, rect);
       let density = rect.dw < dest.width - .01 || rect.dh < dest.height - .01
         ? 0 : Math.min(rect.sw / dest.width, rect.sh / dest.height);
-      if (this.pending?.received && (!this.current.at || distance(at, this.pending.at) >= 0)) {
+      if (this.pending?.rows && distance(at, this.pending.at) >= 0) {
         const partial = blit(this.pending, view, dest);
-        if (partial) {
-          draw(ctx, this.pending, partial);
+        if (partial && partial.sy < this.pending.rows) {
+          drawProgress(ctx, this.pending, partial);
           density = Math.min(density, partial.sw / partial.dw, partial.sh / partial.dh);
         }
       }

@@ -11,7 +11,7 @@ function harness(at = position()) {
   const draws = [];
   const errors = [];
   const context = {
-    drawImage(source) { draws.push(source); },
+    drawImage(source,...rect) { draws.push({source,rect,alpha:this.globalAlpha}); },
     setTransform() {},
   };
   const canvas = { width: 1920, height: 1080, getContext: () => context };
@@ -64,14 +64,18 @@ test("400ms producer fills two future slots before 100 handoffs without unbounde
 
 test("partial image overlays a complete picture and stale work is closed on resize, pause and reset", () => {
   const {player, work, draws} = harness();
+  player.current.canvas = {...dest};
   let closed = 0;
   const bitmap = {close() {closed++;}};
   player.frame(0, dest);
   const first = work.shift();
-  first.tile({x:0,y:0}, {bitmap,backend:"gpu"});
+  first.tile({x:0,y:0,width:first.job.width,height:350}, {bitmap,backend:"gpu"});
   draws.length = 0;
   player.frame(10,dest);
-  assert.equal(draws.length,2);
+  assert.equal(draws[0].source,player.current.canvas);
+  assert.ok(draws.length > 1);
+  assert.ok(draws.slice(1).every(d => d.source === player.pending.canvas));
+  assert.ok(draws.at(-1).alpha < .1, "the progressive edge must fade into the underlying plate");
   player.frame(20,{width:2000,height:1080});
   const second = work.shift();
   player.pause(25);
@@ -86,6 +90,25 @@ test("partial image overlays a complete picture and stale work is closed on resi
   assert.equal(draws.length, before);
   assert.equal(player.future.length,0);
   assert.equal(closed,2+work.length+1);
+});
+
+test("a late band cannot expose an isolated horizontal seam before the preceding tiles arrive", () => {
+  const {player,work,draws} = harness();
+  player.current.canvas = {...dest};
+  player.frame(0,dest);
+  const {job,tile} = work[0];
+  const bitmap = {close() {}};
+  tile({x:0,y:300,width:job.width,height:300},{bitmap,backend:"gpu"});
+  draws.length = 0;
+  player.frame(10,dest);
+  assert.equal(draws.length,1);
+  tile({x:0,y:0,width:job.width,height:300},{bitmap,backend:"gpu"});
+  draws.length = 0;
+  player.frame(20,dest);
+  const last = draws.at(-1);
+  assert.equal(last.source,player.pending.canvas);
+  assert.ok(Math.abs(last.rect[1] + last.rect[3] - 600) < 1e-7);
+  assert.equal(player.ctx.globalAlpha,1);
 });
 
 test("late jobs, pauses and resume do not adjust speed, retaining depth beyond the old fade", () => {

@@ -39,7 +39,6 @@ import {
   plateCovers,
   plateFrame,
   scaleLog,
-  scaleRatio,
   pointBudget,
   gpuDepthMode,
   gpuMotionShare,
@@ -372,7 +371,7 @@ function renderChrome() {
   modeBadge.hidden = !(canAutoZoom() && state.finished && !state.running);
   modeBadge.setAttribute("aria-pressed", String(reactive));
   modeBadge.textContent = reactive ? "reactive on" : "reactive off";
-  modeBadge.disabled = state.autoZoom;
+  modeBadge.disabled = state.autoZoom || Boolean(player);
   canvas.classList.toggle("exploring", canZoom && !reactive);
   canvas.classList.toggle("reactive", state.finished && !state.running && reactive);
   const box = viewBox();
@@ -913,7 +912,7 @@ function canAutoZoom(id = state.fractalId) {
 }
 
 function isReactive(id = state.fractalId) {
-  return canAutoZoom(id) && state.reactive && !state.autoZoom;
+  return canAutoZoom(id) && state.reactive && !state.autoZoom && !player;
 }
 
 function zoomSpeedLabel(speed) {

@@ -286,11 +286,11 @@ test("sound is an icon at the top left of the fractal frame", () => {
 
 test("auto zoom turns cursor reaction off without forgetting the preference", () => {
   const gate = fractalApp.slice(fractalApp.indexOf("function isReactive"), fractalApp.indexOf("function formatMag"));
-  assert.match(gate, /canAutoZoom\(id\) && state\.reactive && !state\.autoZoom/);
+  assert.match(gate, /canAutoZoom\(id\) && state\.reactive && !state\.autoZoom && !player/);
   const chrome = fractalApp.slice(fractalApp.indexOf("function renderChrome"), fractalApp.indexOf("function paceLabel"));
   assert.match(chrome, /modeBadge\.setAttribute\("aria-pressed", String\(reactive\)\)/);
   assert.match(chrome, /modeBadge\.textContent = reactive \? "reactive on" : "reactive off"/);
-  assert.match(chrome, /modeBadge\.disabled = state\.autoZoom/);
+  assert.match(chrome, /modeBadge\.disabled = state\.autoZoom \|\| Boolean\(player\)/);
   const start = fractalApp.match(/function startAutoZoom\([^]*?\n\}/)[0];
   assert.doesNotMatch(start, /state\.reactive = false/);
 });
