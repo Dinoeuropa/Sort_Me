@@ -1,0 +1,115 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { autoZoomPath } from "../src/fractal-view.js";
+import { autoZoomTarget, presetById } from "../src/fractals.js";
+import { position, distance, rate, viewAt } from "../src/zoom-runtime.js";
+import { ZoomPlayer } from "../src/zoom-player.js";
+
+function harness(at = position()) {
+  const start = presetById("mandelbrot", "classic");
+  const work = [];
+  const draws = [];
+  const errors = [];
+  const context = {
+    drawImage(source) { draws.push(source); },
+    setTransform() {},
+  };
+  const canvas = { width: 1920, height: 1080, getContext: () => context };
+  const path = autoZoomPath(start,autoZoomTarget("mandelbrot",start));
+  const player = new ZoomPlayer({
+    canvas, path, at,
+    initial: {canvas: {width: 3840, height: 2160}, view: viewAt(path, at), cap: 48},
+    home: start, base: 48, speed: 50, now: 0,
+    render: view => ({preset:view,fractalId:"mandelbrot",paletteId:"classic"}),
+    fail: error => errors.push(error),
+    makeCanvas: () => ({getContext: () => context}),
+    pool: {
+      run(job, tile, done, fail) {work.push({job,tile,done,fail});},
+      cancel() {},
+    },
+  });
+  return {player,work,draws,errors};
+}
+const dest = {width:1920,height:1080};
+
+test("400ms producer fills two future slots before 100 handoffs without unbounded buffering", () => {
+  const { player, work } = harness();
+  let handoffs = 0;
+  let pending = null;
+  let deadline;
+  let current;
+  for (let tick = 0; tick < 6000 && handoffs < 100; tick++) {
+    const ms = tick * 1000 / 60;
+    if (pending && ms >= deadline) {
+      pending.done(ms);
+      pending = null;
+    }
+    const ready = player.future.length;
+    player.frame(ms, dest);
+    if (current && current !== player.current) {
+      if (handoffs >= 5) assert.equal(ready, 2);
+      handoffs++;
+    }
+    current = player.current;
+    if (!pending && work.length) {
+      pending = work.shift();
+      deadline = ms + 400;
+    }
+    assert.ok(player.future.length <= 2);
+    assert.ok(work.length <= 1);
+  }
+  assert.equal(handoffs, 100);
+  assert.equal(player.history.soft, 0);
+});
+
+test("partial image overlays a complete picture and stale work is closed on resize, pause and reset", () => {
+  const {player, work, draws} = harness();
+  let closed = 0;
+  const bitmap = {close() {closed++;}};
+  player.frame(0, dest);
+  const first = work.shift();
+  first.tile({x:0,y:0}, {bitmap,backend:"gpu"});
+  draws.length = 0;
+  player.frame(10,dest);
+  assert.equal(draws.length,2);
+  player.frame(20,{width:2000,height:1080});
+  const second = work.shift();
+  player.pause(25);
+  player.frame(30,dest);
+  player.dispose();
+  const before = draws.length;
+  for (const previous of [first,second,...work]) {
+    previous.tile({x:0,y:0},{bitmap});
+    previous.done(100);
+    previous.fail(new Error("obsolete"));
+  }
+  assert.equal(draws.length, before);
+  assert.equal(player.future.length,0);
+  assert.equal(closed,2+work.length+1);
+});
+
+test("late jobs, pauses and resume do not adjust speed, retaining depth beyond the old fade", () => {
+  const origin = position(33238n);
+  const {player,work} = harness(origin);
+  player.frame(0,dest);
+  player.frame(1200,dest);
+  player.pause(1200);
+  player.frame(11200,dest);
+  player.resume(11200);
+  const view = player.frame(12200,dest);
+  assert.ok(view.scaleExp < -33236);
+  assert.ok(Math.abs(distance(player.clock.at,origin)-2.2*rate(50)) < 1e-9);
+  assert.ok(work.at(-1).job.cap > 3700000);
+});
+
+test("total backend failure holds the last displayed depth for explicit retry", () => {
+  const {player,errors,work} = harness();
+  player.frame(5,dest);
+  const shown = player.frame(78,dest);
+  work[0].fail(new Error("no allocation"));
+  assert.equal(errors.length,1);
+  assert.deepEqual(player.frame(3456,dest),shown);
+  player.resume(3456);
+  player.frame(3457,dest);
+  assert.equal(work.length,2);
+});
