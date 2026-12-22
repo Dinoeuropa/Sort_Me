@@ -70,7 +70,7 @@ export function outputSize({width, height, dpr}) {
 /** Each plate has its own interval of usable density, not just a larger viewport.
  * Bound the size of a single allocation; use more jobs for longer forecasts. */
 export function planPlate(path, at, dest, speed, latency, still = false) {
-  const span = still ? 0 : Math.min(.8, Math.max(.25, travel(speed, latency) * 1.4));
+  const span = still ? 0 : Math.min(.56, Math.max(.25, travel(speed, latency) * 1.4));
   const views = Array.from({ length: 5 }, (_, i) => viewAt(path, at, i * span / 4));
   const last = views.at(-1);
   const view = still ? last : coverViews(views, dest.width / dest.height, 1.08);

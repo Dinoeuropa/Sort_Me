@@ -113,3 +113,32 @@ test("total backend failure holds the last displayed depth for explicit retry", 
   player.frame(3457,dest);
   assert.equal(work.length,2);
 });
+
+test("reuse initial sampling headroom and avoid amplifying a slow producer's workload", () => {
+  const {player,work} = harness();
+  player.frame(0, dest);
+  assert.ok(player.pending.at.fraction > 0);
+  assert.ok(work[0].job.height < 1500);
+  work[0].done(1500);
+  player.frame(1500, dest);
+  assert.ok(work[1].job.height <= 1800);
+  assert.ok(distance(player.pending.at,player.clock.at) > 0);
+});
+
+test("stop when only a single source pixel remains instead of reporting fictitious progress", () => {
+  const {player, errors} = harness();
+  const view = player.frame(0,dest);
+  const held = player.frame(60000,dest);
+  assert.deepEqual(held,view);
+  assert.equal(errors.length,1);
+  assert.equal(player.failed,true);
+});
+
+test("replanning a resize prioritizes the new viewport, not a far future view", () => {
+  const {player, work} = harness();
+  player.frame(0,dest);
+  work.shift().done(400);
+  player.frame(405,dest);
+  player.frame(420,{width:2300,height:1080});
+  assert.equal(distance(player.pending.at,player.clock.at),0);
+});

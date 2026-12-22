@@ -48,6 +48,7 @@ export class ZoomPlayer {
     this.future.forEach(release);
     this.future = [];
     this.refined = false;
+    this.replan = true;
   }
 
   dispose() {
@@ -81,15 +82,18 @@ export class ZoomPlayer {
     if (this.pending || this.future.length >= 2 || (still && this.refined)) return;
     const tail = this.future.at(-1) ?? this.current;
     let at = tail.at ? offset(tail.at, tail.span) : this.clock.at;
-    if (still) at = this.clock.at;
+    if (still || this.replan) at = this.clock.at;
+    else if (!tail.at) {
+      const headroom = Math.log2(Math.min(tail.canvas.height / dest.height, tail.canvas.width / dest.width));
+      at = offset(at, Math.max(0, Math.min(headroom, travel(this.clock.speed, 2 * this.latency))));
+    }
     else if (distance(at, this.clock.at) < 0) {
       // Skip obsolete work, not elapsed camera time. A slow worker should
       // render where the camera will be when it finishes.
-      at = offset(this.clock.at, travel(this.clock.speed, this.latency));
+      at = offset(this.clock.at, travel(this.clock.speed, Math.min(1200, this.latency)));
     }
-    // The first image has to last through its own render and the next one.
-    const horizon = tail.at ? this.latency : 2 * this.latency;
-    const plan = planPlate(this.path, at, dest, this.clock.speed, horizon, still);
+    this.replan = false;
+    const plan = planPlate(this.path, at, dest, this.clock.speed, this.latency, still);
     const job = this.render(plan.view);
     const cap = Math.max(zoomCap(job.fractalId, this.base, scaleLog(this.home) - plan.logScale),
       still ? this.current.cap + ORBIT_STEP : 0);
@@ -136,7 +140,7 @@ export class ZoomPlayer {
       this.request(now, dest);
       if (this.failed) return this.view;
       const rect = blit(this.current, view, dest);
-      if (!rect) throw new Error("No valid source for this view");
+      if (!rect || rect.sw <= 1 || rect.sh <= 1) throw new Error("No valid source for this view");
       const ctx = this.ctx;
       if (this.canvas.width !== dest.width) this.canvas.width = dest.width;
       if (this.canvas.height !== dest.height) this.canvas.height = dest.height;
@@ -147,7 +151,7 @@ export class ZoomPlayer {
       draw(ctx, this.current, rect);
       let density = rect.dw < dest.width - .01 || rect.dh < dest.height - .01
         ? 0 : Math.min(rect.sw / dest.width, rect.sh / dest.height);
-      if (this.pending?.received && distance(at, this.pending.at) >= 0) {
+      if (this.pending?.received && (!this.current.at || distance(at, this.pending.at) >= 0)) {
         const partial = blit(this.pending, view, dest);
         if (partial) {
           draw(ctx, this.pending, partial);
