@@ -105,9 +105,16 @@ export class ZoomPlayer {
   request(now, dest) {
     const still = this.clock.paused && !this.retrying;
     if (this.pending || this.future.length >= 2 || (still && this.refined)) return;
+    const lead = travel(this.clock.speed, this.latency);
+    // If the snapshot runs out before an early opening plate is due, use
+    // the measured lead to bridge the gap instead of queuing behind it.
+    const opening = this.future[0];
+    if (!this.current.at && opening && distance(opening.at, this.clock.at) > lead &&
+        !blit(this.current, viewAt(this.path, opening.at), dest)) {
+      release(this.future.pop());
+    }
     const tail = this.future.at(-1) ?? this.current;
     let at = tail.at ? offset(tail.at, tail.span) : this.clock.at;
-    const lead = travel(this.clock.speed, this.latency);
     if (still || this.replan) at = this.clock.at;
     else if (!tail.at) {
       const headroom = Math.log2(Math.min(tail.canvas.height / dest.height, tail.canvas.width / dest.width));

@@ -53,6 +53,22 @@ for (const [id, name, start] of [
   });
 }
 
+test("a 16ms Mini producer bridges the opening without waiting for the cold forecast", () => {
+  const {player, work, draws, errors} = harness(position(), presetById("mandelbrot", "mini"));
+  for (let ms = 0; ms <= 512; ms += 16) {
+    work.shift()?.done(ms);
+    draws.length = 0;
+    player.frame(ms, dest);
+    assert.deepEqual(errors, []);
+    assert.ok(Math.abs(distance(player.displayed, position()) - rate(50) * ms / 1000) < 1e-9, `held at ${ms}ms`);
+    assert.ok(draws.length > 0);
+    assert.ok(player.future.length <= 2 && work.length <= 1);
+    if (player.future.length === 2) assert.ok(distance(player.future[1].at, player.future[0].at) > 0);
+    if (player.pending) assert.ok(player.pending.width <= 3200 && player.pending.height <= 1800);
+  }
+  assert.ok(player.history.frames.slice(2).every(frame => frame.density >= 1));
+});
+
 test("a missed Mini pan holds the last displayed depth until the producer catches up", () => {
   const {player, work, draws, errors} = harness(position(), presetById("mandelbrot", "mini"));
   player.frame(0, dest);
