@@ -1,24 +1,19 @@
-# Continuous 1080p fractal zoom
+# Continuous 1080p fractal zoom at a user-controlled pace
 
 ## Decision
 
-Keep the user-selected zoom speed as a ceiling. When computation falls behind,
-ease the speed down before sharp detail runs out, then ease back up as new
-images arrive. Do not hide a miss by freezing the camera, stretching a coarse
-image, skipping the delayed frame in the statistics, or changing the target.
-Fixed speed with reduced detail and blocking until the next image finishes
-both contradict the viewing goal.
+The existing **Zoom in speed** slider controls a constant visual pace:
+each doubling takes the same time at every depth until the user changes
+the slider. Keep its 1–100 range and default of 50. Show seconds per
+doubling. Do not adjust speed based on render time or buffer depth.
 
-**Compounding rule:** With sufficient rendering capacity, default Autopilot
-multiplies the current magnification by 1.03 every 1/60 second. Set the
-speed slider to 100 by default, with 3% as its maximum and lower positions
-choosing slower rates. Show the selected rate separately from any temporary
-slowdown. For each active interval of `dt` seconds, multiply by
-`1.03 ** (60 * dt * selectedRate * capacity)`, with both normalized factors
-in (0, 1]. Equivalently add the exponent times `log2(1.03)` to the camera's
-octave, avoiding overflow. For an actual stall cap the motion interval at
-1/30 second and discard the excess; record the full gap in monitoring.
-Never accumulate a debt after a stall, background tab or adaptive slowdown.
+Preserve the existing 60 Hz feel: use `60 * log2(1.005) * zoomPace(speed)`
+doublings per second (about 2.32 seconds per doubling at 50). Advance
+the camera by that rate times elapsed active seconds, independent of
+refresh rate. A slider change applies from the instant of input without
+moving the camera retroactively. Exclude paused and hidden time. If a
+foreground frame is late, present the current position on the timeline;
+record the gap as a miss, not as permission to slow the timeline.
 
 This applies to live Autopilot on `/fractals` (Mandelbrot, Julia, Burning Ship
 and Newton). Keep manual controls, pause refinement, the existing path
@@ -46,7 +41,8 @@ fall below the required sampling density and compare that with measured
 end-to-end time to produce its replacement. Use a bounded queue of future
 views, with a current view and a partial replacement kept separately. Plan
 overlapping windows along the path. Start preparing the next loop before the
-dissolve. Rate-limit speed changes; never catch up by jumping after a stall.
+dissolve. Recalculate future coverage on speed changes without resetting
+the current camera or discarding still-useful images.
 
 Keep expensive reference construction and palette fitting in workers. Reuse
 the worker's orbit for both where applicable. Send small, position-tagged
@@ -57,8 +53,9 @@ work on reset, resize, path change, pause and resume. Release discarded bitmaps
 and ignore late messages using generation and job IDs.
 
 Keep CPU worker fallback when WebGL2 is unavailable. If hardware limits or a
-worker failure make the requested quality impossible, preserve the last valid
-picture, expose the limitation and count it as a failed run. Never run the
+worker failure make the requested quality impossible, keep moving through
+the best available image at the selected rate, expose the limitation and
+count it as a failed run. Never run the
 expensive deep computation on the UI thread as a recovery mechanism.
 
 Preserve both words of pinned coordinates from selection through camera
@@ -97,18 +94,15 @@ or unmeasured draft is not a completed improvement.
    before the job finishes. Compare against a complete reference using
    coordinate-coded tiles delivered out of order: zero uncovered or
    misplaced pixels, including partial edge tiles and flipped views.
-6. **Adaptive prediction.** At slider values 1, 50 and 100, with controlled
+6. **Constant pace and prediction.** At slider values 1, 50 and 100, with controlled
    100, 400 and 1200 ms delays, predicted travel in log₂ magnification
-   must be within 5% of actual travel at constant throughput. For a
-   100 → 1200 → 100 ms delay sequence, speed must decrease then recover
-   without reversing, stopping or exceeding the selected speed. Confirm
-   motion at 30, 60 and 120 Hz and after an injected delayed callback.
-   With sufficient capacity and default speed, assert 1.03× after one
-   nominal step, 1.0609× after two and 5.891603104045746× after one second
-   at all three refresh rates (relative error ≤10⁻⁹). A 400 ms forecast
-   should cover 2.03279410646× at that rate, not a linear 1.72×. Verify
-   a 250 ms stall moves by at most two nominal steps and the next normal
-   step adds no catch-up motion.
+   must be within 5% of actual travel. Simulate 10 active seconds at
+   30, 60 and 120 Hz, with a variable render delay and a 250 ms foreground
+   callback gap. At each timestamp the camera must match the selected
+   rate times active time within 10⁻⁹ doublings. At speed 50 the total
+   must be 4.31730084252 doublings. Change speed halfway between frames:
+   verify the exact sum of travel at each rate, with no discontinuity.
+   Pausing or hiding the page for 10 seconds adds zero travel on resume.
 7. **Monitoring.** Collect frame intervals, image age, minimum effective
    resolution, queue depth, requested speed and actual travel in a bounded
    local history. Compare against independently recorded frame timestamps
