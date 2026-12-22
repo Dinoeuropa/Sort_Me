@@ -68,7 +68,7 @@ async function extendedRenderer({fractalId, preset, width, height, cap, paletteI
   }
   const { floor, top } = paletteWindow(probes, cap);
   const range = top - floor + Number(top < cap);
-  return tile => {
+  const render = tile => {
     const pixels = new Uint8ClampedArray(tile.width * tile.height * 4);
     let index = 0;
     for (let y = 0; y < tile.height; y++) {
@@ -82,6 +82,7 @@ async function extendedRenderer({fractalId, preset, width, height, cap, paletteI
     }
     return { pixels, backend: "extended" };
   };
+  return {render, fit:{floor, top}};
 }
 
 /** Called only in a worker. A job has one palette even if WebGL fails
@@ -89,15 +90,21 @@ async function extendedRenderer({fractalId, preset, width, height, cap, paletteI
 export async function tileRenderer(job, paint) {
   const { fractalId, preset, width, height, cap } = job;
   const depth = gpuDepthMode(preset, height);
-  if (!depth || cap > ITERATION_LIMIT || (depth !== "deep" && scaleLog(preset) < -92)
-    || (preset.pinned && scaleLog(preset) < -48)) {
-    return extendedRenderer(job);
-  }
+  const log = scaleLog(preset);
+  const gpuEligible = depth && cap <= ITERATION_LIMIT && (depth === "deep" || log >= -92)
+    && !(preset.pinned && log < -48);
+  // Tiny CPU crops should not walk every column of each intersecting row.
+  // Share the focal probes with WebGL so a lost context can't change colors.
+  const seahorse = fractalId === "mandelbrot" && !preset.pinned && log < -26;
+  const extended = !gpuEligible || seahorse ? await extendedRenderer(job) : null;
+  if (!gpuEligible || (extended && !paint)) return extended.render;
   const cpu = {...job, preset: cpuPreset(preset, height)};
-  const probe = openPaletteProbe(fractalId, cpu.preset, width, height, cap, 4);
-  let fit = null;
-  while (probe && !fit) fit = probe.step();
-  fit ??= { floor: 0, top: cap };
+  let fit = extended?.fit;
+  if (!fit) {
+    const probe = openPaletteProbe(fractalId, cpu.preset, width, height, cap, 4);
+    while (probe && !fit) fit = probe.step();
+    fit ??= { floor: 0, top: cap };
+  }
   return tile => {
     if (paint) {
       try {
@@ -115,6 +122,7 @@ export async function tileRenderer(job, paint) {
       }
       paint = null;
     }
+    if (extended) return extended.render(tile);
     return { pixels: ordinaryPixels(cpu, fit, tile), backend: "cpu" };
   };
 }

@@ -98,6 +98,24 @@ test("seahorse detail survives the transition between the ordinary and far-depth
   }
 });
 
+test("the CPU fallback preserves 10³⁰ center detail without rasterizing a full row for a small tile", async () => {
+  const {pixels,backend} = await samplePlate("mandelbrot",30*Math.log2(10));
+  assert.ok(new Set(new Uint32Array(pixels.buffer)).size > 1);
+  assert.equal(backend,"extended");
+});
+
+test("an exact exterior pin can continue to two new views beyond the former Mandelbrot endpoint", async () => {
+  const pin = {x:1, xLo:1e-24, y:.1, yLo:-1e-28};
+  for (const n of [33252,33253]) {
+    const {pixels,view,backend} = await samplePlate("mandelbrot",n,pin);
+    assert.equal(view.centerXLo,pin.xLo);
+    assert.equal(view.centerYLo,pin.yLo);
+    assert.equal(backend,"extended");
+    assert.ok(scaleLog(view) < -33238);
+    assert.ok(pixels.every((v,i) => i % 4 !== 3 || v === 255));
+  }
+});
+
 test("the production path preserves both pin words and uses a local reference at 10²⁰", async () => {
   const pin = {x:-2, xLo:1e-24, y:0, yLo:0};
   const {backend,view} = await samplePlate("mandelbrot",20*Math.log2(10),pin);
