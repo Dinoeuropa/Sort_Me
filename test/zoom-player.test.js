@@ -146,6 +146,95 @@ test("a late band cannot expose an isolated horizontal seam before the preceding
   assert.equal(player.ctx.globalAlpha,1);
 });
 
+test("future tiles never flash then disappear between completion and handoff", () => {
+  const {player, work, draws} = harness();
+  player.frame(0, dest);
+  const base = player.current.canvas;
+  const next = player.pending.canvas;
+  const {job, tile, done} = work[0];
+  const band = (y, height) => tile({x: 0, y, width: job.width, height}, {bitmap: {close() {}}});
+  function only(ms, source) {
+    draws.length = 0;
+    player.frame(ms, dest);
+    assert.equal(draws.length, 1);
+    assert.equal(draws[0].source, source);
+  }
+  band(0, 700);
+  only(350, base);
+  band(700, job.height - 700);
+  done(400);
+  only(410, base);
+  only(790, base);
+  only(810, next);
+  only(830, next);
+});
+
+// A paused view maps one source pixel to one display pixel. Keep coordinate
+// tags instead of RGBA, and blend the feathered rows against the previous view.
+function pixelCanvas(width, height) {
+  const pixels = new Float64Array(width * height);
+  const ctx = {
+    globalAlpha: 1,
+    setTransform() {},
+    drawImage(source, ...args) {
+      const [sx, sy, sw, sh, dx, dy, dw, dh] = args.length === 2
+        ? [0, 0, source.width, source.height, ...args, source.width, source.height]
+        : args.map(Math.round);
+      assert.equal(sw, dw);
+      assert.equal(sh, dh);
+      for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
+        const i = (dy + y) * width + dx + x;
+        const value = source.pixels[(sy + y) * source.width + sx + x];
+        pixels[i] += this.globalAlpha * (value - pixels[i]);
+      }
+    },
+  };
+  return {width, height, pixels, getContext: () => ctx};
+}
+
+test("out-of-order edge tiles reconstruct every coordinate and retain completed rows", () => {
+  const width = 53, height = 217;
+  for (const flipY of [false, true]) {
+    const {player, work, errors} = harness();
+    player.path.start.flipY = player.current.view.flipY = flipY;
+    player.current.canvas = pixelCanvas(width, height);
+    player.canvas = pixelCanvas(width, height);
+    player.ctx = player.canvas.getContext("2d");
+    player.makeCanvas = () => pixelCanvas(width, height);
+    player.pause(0);
+    const frame = ms => player.frame(ms, {width, height});
+    frame(0);
+    const {job, tile, done} = work[0];
+    assert.equal(job.preset.flipY, flipY);
+    const code = (x, y) => 1 + x + width * (flipY ? height - 1 - y : y);
+    function send(x, y) {
+      const w = Math.min(23, width - x), h = Math.min(100, height - y);
+      const pixels = Array.from({length: w * h}, (_, i) => code(x + i % w, y + Math.floor(i / w)));
+      tile({x, y, width: w, height: h}, {bitmap: {width: w, height: h, pixels, close() {}}});
+    }
+    const output = player.canvas.pixels;
+    for (const x of [46, 0, 23]) send(x, 100);
+    send(23, 0);
+    send(0, 0);
+    frame(10);
+    assert.ok(output.every(value => value === 0));
+    send(46, 0);
+    frame(20);
+    assert.equal(output[0], code(0, 0));
+    assert.ok(output[199 * width] > 0 && output[199 * width] < code(0, 199));
+    assert.equal(output[200 * width], 0);
+    send(46, 200);
+    frame(30);
+    assert.equal(output[0], code(0, 0));
+    send(23, 200);
+    send(0, 200);
+    done(40);
+    frame(50);
+    assert.deepEqual(errors, []);
+    assert.ok(output.every((value, i) => value === code(i % width, Math.floor(i / width))));
+  }
+});
+
 test("late jobs, pauses and resume do not adjust speed, retaining depth beyond the old fade", () => {
   const origin = position(33238n);
   const {player,work} = harness(origin);
