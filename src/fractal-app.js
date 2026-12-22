@@ -2065,6 +2065,8 @@ function startAutoZoom() {
     });
     canvas.zoomStats = player.history;
   }
+  // A queued opening can finish after visibilitychange ran without a player.
+  if (document.hidden) player.clock.paused = true;
   renderChrome();
   wakeZoom();
 }
