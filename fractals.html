@@ -78,7 +78,7 @@
             <div class="field">
               <div class="slider-row">
                 <label for="zoom-in-speed">Zoom in speed</label>
-                <output id="zoom-in-speed-out" for="zoom-in-speed">0.5%</output>
+                <output id="zoom-in-speed-out" for="zoom-in-speed">2.32 s / doubling</output>
               </div>
               <input id="zoom-in-speed" type="range" min="1" max="100" value="50" />
             </div>
@@ -122,6 +122,13 @@
           <button type="button" id="stage-draw" class="primary stage-draw">Draw</button>
           <button type="button" id="mode-badge" class="mode-badge" hidden aria-pressed="true">reactive</button>
           <p id="param" class="param" hidden></p>
+          <div class="zoom-tools" hidden>
+            <label>Zoom speed
+              <input id="fullscreen-speed" type="range" min="1" max="100" value="50" />
+            </label>
+            <button type="button" id="zoom-playback">Autopilot</button>
+            <button type="button" id="zoom-fullscreen" aria-pressed="false">Fullscreen</button>
+          </div>
         </div>
         <aside id="viz-dock" class="viz-dock" hidden>
           <label>

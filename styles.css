@@ -643,6 +643,45 @@ canvas.exploring:active {
 
 .sound-toggle[aria-pressed="false"] .sound-off { display: block; }
 
+.zoom-tools:not([hidden]) {
+  position: absolute;
+  z-index: 2;
+  right: .8rem;
+  bottom: .7rem;
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+  padding: .3rem;
+  font-size: .85rem;
+  border-radius: 1.5rem;
+  background: rgba(16, 14, 12, .88);
+}
+
+.zoom-tools button { padding: .4rem .75rem; }
+.zoom-tools label, #zoom-playback { display: none; }
+.canvas-frame.expanded {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  z-index: 10;
+}
+
+.expanded .zoom-tools label, .expanded #zoom-playback {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.expanded .zoom-tools label { padding-left: .6rem; }
+#fullscreen-speed { width: min(20vw, 12rem); }
+@media (max-width: 850px) {
+  .canvas-frame:has(.zoom-tools:not([hidden])) .param { bottom: 4rem; }
+  .expanded .zoom-tools { flex-wrap: wrap; justify-content: center; left: .8rem; }
+  .expanded .zoom-tools label { font-size: 0; padding-left: 0; }
+}
+
 .mode-badge {
   position: absolute;
   z-index: 1;
