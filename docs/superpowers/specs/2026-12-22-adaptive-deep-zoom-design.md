@@ -1,4 +1,4 @@
-# Continuous 1080p fractal zoom at a user-controlled pace
+# Open-ended 1080p fractal zoom at a user-controlled pace
 
 ## Decision
 
@@ -15,15 +15,48 @@ moving the camera retroactively. Exclude paused and hidden time. If a
 foreground frame is late, present the current position on the timeline;
 record the gap as a miss, not as permission to slow the timeline.
 
-This applies to live Autopilot on `/fractals` (Mandelbrot, Julia, Burning Ship
-and Newton). Keep manual controls, pause refinement, the existing path
-dissolve and the separate prerecorded films. Extending arbitrary pins is a
-Mandelbrot precision change, not a promise of infinite detail at every point.
+Live Autopilot on `/fractals` (Mandelbrot, Julia, Burning Ship and Newton)
+has no preset endpoint. Never dissolve back to the start, replay a stored
+sequence or change targets to simulate depth. Keep manual controls, pause
+refinement and the separate prerecorded films. A chosen point may genuinely
+lead into a uniform region. Infinite magnification does not imply infinite
+visible structure at every point.
 
 At `09dd3ca` a 1920×1080 browser at DPR 1 gave the canvas 1447×816 pixels.
 The first 512-step seahorse orbit took 159–164 ms in isolated Chrome calls.
 The short shallow run used SwiftShader, not a hardware GPU. These observations
 are baselines, not acceptance results.
+
+## Depth is limited by available computation
+
+At `09dd3ca`, Classic Mandelbrot reports the path complete and rejects GPU
+rendering at 10^10010×. At 10^12000× the iteration request is clamped to
+4,000,000. Removing the fade or raising either number is insufficient.
+
+- Store completed doublings as an arbitrary-size integer plus a bounded
+  fractional octave. Pass local scale differences to drawing code. Format
+  the magnification without converting the whole value to a JavaScript
+  number. A huge integer exponent must not swallow the next fractional step.
+- Derive precision from the absolute pixel spacing plus guard bits. Refine
+  the target and its orbit ahead of time in workers, using the original
+  mathematical definition or exact input coordinates, not extra zeroes
+  appended to a rounded center. Check the finer result before replacing
+  the active reference. Preserve the same target through each transition.
+- Treat shader loop counts, integer ranges and texture sizes as limits on
+  **one batch**, never on the entire dive. Carry unfinished work across
+  batches using local indices, iteration offsets and rescaled deltas.
+  A batch that runs out of steps is unresolved, not an interior pixel.
+  Use arbitrary-precision CPU workers when the GPU cannot represent a job.
+- Measure completed work, transfer time, queue occupancy and missed frames
+  locally. Increase parallel work when it improves useful throughput; back
+  off if latency or memory pressure rises. Bound outstanding tiles and
+  recycle buffers. Do not run an allocation-to-failure stress test, busy
+  loop, or saturate an idle device just to raise utilization.
+- Distinguish a temporary rendering delay from inability to resolve a new
+  view. If no backend can produce a valid next view, retain the last valid
+  frame and its actual depth, explain the resource limit, and allow retry
+  at the same point. Never advance the displayed counter over a frozen
+  image. This is a failed continuous run, not a successful loop.
 
 ## Rendering design
 
@@ -40,8 +73,7 @@ in log magnification over elapsed time. Estimate when the current image will
 fall below the required sampling density and compare that with measured
 end-to-end time to produce its replacement. Use a bounded queue of future
 views, with a current view and a partial replacement kept separately. Plan
-overlapping windows along the path. Start preparing the next loop before the
-dissolve. Recalculate future coverage on speed changes without resetting
+overlapping windows along the path. Recalculate future coverage on speed changes without resetting
 the current camera or discarding still-useful images.
 
 Keep expensive reference construction and palette fitting in workers. Reuse
@@ -52,11 +84,10 @@ is complete. Use consistent palette parameters across a job. Replace obsolete
 work on reset, resize, path change, pause and resume. Release discarded bitmaps
 and ignore late messages using generation and job IDs.
 
-Keep CPU worker fallback when WebGL2 is unavailable. If hardware limits or a
-worker failure make the requested quality impossible, keep moving through
-the best available image at the selected rate, expose the limitation and
-count it as a failed run. Never run the
-expensive deep computation on the UI thread as a recovery mechanism.
+Keep CPU worker fallback when WebGL2 is unavailable. During a temporary
+delay keep moving through the best available image at the selected rate,
+expose any quality miss and count it as a failed run. Never run expensive
+deep computation on the UI thread as a recovery mechanism.
 
 Preserve both words of pinned coordinates from selection through camera
 movement and worker rendering. Use a local reference orbit for arbitrary
@@ -88,7 +119,7 @@ or unmeasured draft is not a completed improvement.
 4. **Sharpness.** At every measured 1920×1080 fullscreen frame, valid
    source samples must cover the entire frame at a density of at least
    one per output pixel in both axes. Check the underlying image wherever
-   a replacement is incomplete. Include the opening, blends and dissolve;
+   a replacement is incomplete. Include the opening, blends and precision changes;
    do not count interpolated pixels or duplicate layers as new samples.
 5. **Progressive tiles.** For a multi-tile job, show a new visible tile
    before the job finishes. Compare against a complete reference using
@@ -114,6 +145,27 @@ or unmeasured draft is not a completed improvement.
    5×5 grid per pin with direct fixed-point iteration at the same cap:
    identical escape classification and at most one iteration difference.
    Use fixtures that exercise both escape and non-escape across the suite.
+9. **Open-ended depth.** Seed the live camera just before each former
+   Autopilot endpoint, including pins. Cross it and render at least two
+   newly computed views beyond it with no reset, reversal, retargeting
+   or invalid coordinates. Check 1,000 fractional steps starting beyond
+   2^53 completed doublings without losing a step. This camera test alone
+   cannot pass the rendering gate. At 10^10010× and 10^12000× on the
+   Mandelbrot seahorse path, render fresh tiles with distinct adjacent
+   coordinates and nonuniform escape counts. Compare five exterior samples
+   per depth to independent higher-precision reference results within two
+   iterations, including an escape beyond 4,000,000. Repeat with a forced
+   small batch size. These are test depths, not replacement ceilings.
+10. **Hardware scaling.** Replay identical work with simulated slow and
+    fast workers, then vary available throughput by 4× mid-run. With
+    pending work, reach at least 90% of the best measured sustainable
+    throughput for each profile within 20 completed jobs, at the same
+    output quality and camera pace. Compare against a sweep of supported
+    concurrency settings on that workload. Inject GPU loss, allocation
+    refusal and total backend failure. Verify bounded in-flight resources,
+    zero stale results, correct fallback or explicit limit reporting, and
+    recovery at the same target. Report the deepest independently verified
+    view separately from the deepest view sustaining the performance gate.
 
 ## Integrated performance gate
 
@@ -130,7 +182,7 @@ steps and no sampling-density misses. Check browser presentation traces
 alongside animation callbacks; callbacks alone cannot prove presentation.
 Record actual travel so slowing down cannot conceal a stalled renderer.
 Test the other three Autopilot fractals, speed changes, pause/resume,
-reset, fallback and loop handoff for regressions. Run the full Node suite.
+reset, fallback and precision handoff for regressions. Run the full Node suite.
 
 Report software-renderer results separately. Without target hardware or
 presentation evidence the hardware gate remains **unverified**, even if
