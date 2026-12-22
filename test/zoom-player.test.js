@@ -165,3 +165,22 @@ test("replanning a resize prioritizes the new viewport, not a far future view", 
   player.frame(420,{width:2300,height:1080});
   assert.equal(distance(player.pending.at,player.clock.at),0);
 });
+
+test("a wider viewport has a full backdrop but no claimed detail in uncovered strips", () => {
+  const {player, work, draws} = harness();
+  player.frame(0, dest);
+  const wide = {width: 2600, height: 1080};
+  for (const ms of [10, 100]) {
+    draws.length = 0;
+    player.frame(ms, wide);
+    assert.deepEqual(draws[0].rect.slice(4), [0, 0, wide.width, wide.height]);
+    assert.equal(draws[0].source, player.current.canvas);
+    assert.ok(draws.at(-1).rect[4] > 0, "retain the correctly projected center");
+    assert.equal(player.history.frames.at(-1).density, 0);
+  }
+  work.at(-1).done(110);
+  draws.length = 0;
+  player.frame(120, wide);
+  assert.equal(draws.length, 1);
+  assert.ok(player.history.frames.at(-1).density >= 1);
+});

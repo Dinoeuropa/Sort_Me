@@ -176,9 +176,12 @@ export class ZoomPlayer {
       ctx.globalAlpha = 1;
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "low";
+      const clipped = rect.dw < dest.width - .01 || rect.dh < dest.height - .01;
+      // A wider viewport can expose strips outside the old plate. Backfill
+      // them without distorting the valid crop or counting invented detail.
+      if (clipped) draw(ctx, this.current, {...rect, dx: 0, dy: 0, dw: dest.width, dh: dest.height});
       draw(ctx, this.current, rect);
-      let density = rect.dw < dest.width - .01 || rect.dh < dest.height - .01
-        ? 0 : Math.min(rect.sw / dest.width, rect.sh / dest.height);
+      let density = clipped ? 0 : Math.min(rect.sw / dest.width, rect.sh / dest.height);
       if (this.pending?.rows && distance(at, this.pending.at) >= 0) {
         const partial = blit(this.pending, view, dest);
         if (partial && partial.sy < this.pending.rows) {
