@@ -32,6 +32,41 @@ function harness(at = position()) {
 }
 const dest = {width:1920,height:1080};
 
+test("monitor includes first-frame travel and splits speed changes at input time", () => {
+  const {player, draws} = harness(position(12n, .99));
+  const base = 60 * Math.log2(1.005) / 1000;
+  const fast = base * Math.exp(50 / 28);
+  const slow = base * Math.exp(-49 / 28);
+  let total = 0;
+  let last = 0;
+  function check(now, speed, delta) {
+    player.frame(now, dest);
+    total += delta;
+    const sample = player.history.frames.at(-1);
+    const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} vs ${b}`);
+    near(sample.travel, delta);
+    assert.equal(sample.speed, speed);
+    assert.equal(sample.gap, now - last);
+    assert.equal(sample.age, now);
+    assert.equal(sample.ready, 0);
+    assert.deepEqual([sample.width, sample.height], [1920, 1080]);
+    const [, , sw, sh] = draws.at(-1).rect;
+    near(sw, 3840 / 2 ** total);
+    near(sh, 2160 / 2 ** total);
+    near(sample.density, Math.min(sw / 1920, sh / 1080));
+    last = now;
+  }
+  player.clock.change(8, 100, false);
+  check(16, 100, 8 * base + 8 * fast);
+  check(32, 100, 16 * fast);
+  player.clock.change(42, 1, false);
+  check(82, 1, 10 * fast + 40 * slow);
+  assert.equal(player.history.gaps, 1);
+  assert.equal(player.history.soft, 0);
+  check(15082, 1, 15000 * slow);
+  assert.equal(player.history.soft, 1);
+});
+
 test("400ms producer fills two future slots before 100 handoffs without unbounded buffering", () => {
   const { player, work } = harness();
   let handoffs = 0;

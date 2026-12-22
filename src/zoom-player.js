@@ -57,6 +57,7 @@ export class ZoomPlayer {
     this.fail = fail;
     this.makeCanvas = makeCanvas;
     this.clock = new ZoomClock(speed, now, at);
+    this.displayed = this.clock.at;
     this.history = new History();
     this.last = now;
     this.latency = 400;
@@ -97,7 +98,7 @@ export class ZoomPlayer {
     this.invalidate();
     this.failed = true;
     this.clock.paused = true;
-    this.clock.at = this.displayed ?? this.clock.at;
+    this.clock.at = this.displayed;
     this.fail(error);
   }
 
@@ -165,7 +166,7 @@ export class ZoomPlayer {
       // only when we can actually display that plate, even after visibility changes.
       if (this.retrying) {
         this.clock.paused = true;
-        this.clock.at = this.displayed ?? this.clock.at;
+        this.clock.at = this.displayed;
         if (this.future.length) {
           this.retrying = false;
           this.clock.change(now, this.clock.speed, false);
@@ -205,7 +206,7 @@ export class ZoomPlayer {
       this.history.add({
         gap: now - this.last, age: now - this.current.born, density,
         width: dest.width, height: dest.height, ready: this.future.length,
-        speed: this.clock.speed, travel: this.displayed ? distance(at, this.displayed) : 0,
+        speed: this.clock.speed, travel: distance(at, this.displayed),
         backend: this.current.backend ?? "snapshot", workers: this.pool.capacity?.width ?? 0,
       });
       this.displayed = at;
