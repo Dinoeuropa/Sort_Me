@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 import * as views from "../src/fractal-view.js";
-import {viewOffset} from "../src/precision.js";
+import {hasDeepCenter, viewOffset} from "../src/precision.js";
 import {autoZoomTarget, presetById} from "../src/fractals.js";
 import {distance, position, rate} from "../src/zoom-runtime.js";
 import {ZoomPlayer} from "../src/zoom-player.js";
@@ -31,8 +31,10 @@ function opening() {
     viewBox: () => ({width: 100, height: 100, dpr: 1}),
     requestAnimationFrame(callback) { page.next = callback; return 1; },
     cancelAnimationFrame() {}, renderChrome() {}, dropGpuWarp() {},
-    renderJob: view => ({fractalId: "mandelbrot", preset: view}),
-    canAutoZoom: () => true, exploredLevel: () => 48, paintGpuFrame: () => false,
+    currentPreset: () => start, hasDeepCenter,
+    canAutoZoom: () => true, exploredLevel: () => 48, gpuAvailable: () => false,
+    gpuDrawLimit: () => 4096, gpuClock: {cost: 10000}, GPU_ITER_LIMIT: 16384,
+    gpuPaletteWindow: () => ({floor: 0, top: 48}),
     renderEscape(job) {
       const task = new Promise(resolve => {
         page.complete = () => resolve({...job, jobId: 1, iterations: []});
@@ -44,13 +46,55 @@ function opening() {
   const functions = [
     "scheduleEscape", "applyEscapeResult", "viewMoved", "viewIsMoving", "pictureView",
     "usingReactiveFrame", "startAutoZoom", "capturePlate", "cancelGlide", "cancelRefine",
-    "freezeCursor", "wakeZoom", "requestDetail", "canExplore",
+    "freezeCursor", "wakeZoom", "requestDetail", "canExplore", "paintGpuFrame",
+    "displayRaster", "holdShownFrame", "sharpenGpuFrame", "renderJob",
   ];
   const callbacks = functions.map(name => source.match(new RegExp(`function ${name}\\([^]*?\\n\\}`))[0]);
   callbacks.push(source.match(/document.addEventListener\("visibilitychange"[^]*?\n\}\);/)[0]);
   runInNewContext(callbacks.join("\n"), page);
   return page;
 }
+
+test("a reactive Julia preview is not captured until all Mandelbrot GPU bands replace it", () => {
+  const page = opening();
+  page.gpuAvailable = () => true;
+  page.state.cursorParam = {x: -.8, y: .1};
+  let rows = 0;
+  page.paintGpuEscape = job => {
+    assert.equal(job.fractalId, "mandelbrot");
+    assert.equal(job.rows.from, rows);
+    rows = job.rows.to;
+    return {getContext: () => ({isContextLost: () => false, getError: () => 0, NO_ERROR: 0})};
+  };
+  page.startAutoZoom();
+  assert.equal(page.state.zoomQueued, true);
+  assert.equal(page.state.samples, 0);
+  for (let i = 0; i < 100 && rows < 100; i++) {
+    assert.equal(page.player, null);
+    page.now += 16;
+    page.next();
+  }
+  assert.equal(rows, 100);
+  assert.equal(page.state.autoZoom, true);
+  assert.equal(page.state.samples, 10000);
+  assert.equal(page.player.clock.now, page.now);
+});
+
+test("a failed GPU band falls back to a complete CPU opening before playback", async () => {
+  const page = opening();
+  page.gpuAvailable = () => true;
+  page.paintGpuEscape = () => null;
+  page.scheduleEscape();
+  page.startAutoZoom();
+  assert.equal(page.player, null);
+  page.next();
+  assert.ok(page.state.flightJob);
+  assert.equal(page.player, null);
+  page.complete();
+  await Promise.resolve();
+  assert.equal(page.state.autoZoom, true);
+  assert.equal(page.state.zoomQueued, false);
+});
 
 test("a queued CPU opening completed while hidden adds no travel on return", async () => {
   const page = opening();

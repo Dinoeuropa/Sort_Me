@@ -1594,7 +1594,7 @@ function paintGpuFrame(view, box, settle = false) {
     state.iterations = null;
     state.basins = null;
     state.raster = null;
-    state.samples = dest.width * dest.height;
+    state.samples = 0;
     state.shownCap = cap;
     state.finished = true;
     state.exploring = false;
@@ -1793,34 +1793,29 @@ function paintGpuPan(view, dest, shared) {
  */
 function sharpenGpuFrame(key, dest, shared) {
   refine.key = key;
+  const fallback = () => scheduleEscape(false, true);
   let y = 0;
   let rows = Math.min(dest.height, nextZoomBandRows(dest.height, shared.cap));
   let known = false;
   const band = () => {
     refine.raf = 0;
     if (refine.key !== key || state.gpuKey !== key || state.running || state.autoZoom) return;
-    if (canvas.width !== dest.width || canvas.height !== dest.height) {
-      refine.key = "";
-      return;
-    }
+    if (canvas.width !== dest.width || canvas.height !== dest.height) return fallback();
     const remaining = dest.height - y;
     if (known) rows = refineBandRows(dest.width, remaining, shared.cap, gpuClock.cost, BAND_BUDGET_MS);
     const span = Math.max(1, Math.min(remaining, rows));
     const to = y + span;
-    let sheet = null;
     const started = performance.now();
     try {
-      sheet = paintGpuEscape({ ...shared, width: dest.width, height: dest.height, rows: { from: y, to } });
+      const sheet = paintGpuEscape({ ...shared, width: dest.width, height: dest.height, rows: { from: y, to } });
+      const gl = sheet?.getContext("webgl2");
+      if (!gl || gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error("GPU band failed");
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.drawImage(sheet, 0, 0, dest.width, to - y, 0, y, dest.width, to - y);
     } catch {
-      sheet = null;
+      return fallback();
     }
-    if (!sheet) {
-      refine.key = "";
-      return;
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.drawImage(sheet, 0, 0, dest.width, to - y, 0, y, dest.width, to - y);
     const elapsed = performance.now() - started;
     if (elapsed > 0 && shared.cap > 0) {
       const sample = (elapsed * 1e6) / (span * dest.width * shared.cap);
@@ -1830,12 +1825,15 @@ function sharpenGpuFrame(key, dest, shared) {
       }
     }
     y = to;
+    state.samples = dest.width * y;
     if (y < dest.height) {
       refine.raf = requestAnimationFrame(band);
       return;
     }
     state.gpuShare = 1;
     refine.key = "";
+    if (state.zoomQueued) startAutoZoom();
+    else renderChrome();
   };
   refine.raf = requestAnimationFrame(band);
 }
@@ -1844,12 +1842,17 @@ function sharpenGpuFrame(key, dest, shared) {
  * A quick plate is the moving raster and marks itself a draft, so the sharp picture follows once it
  * is on screen. Stopping a deep dive paints the screen in bands instead of one supersampled sheet.
  */
-function scheduleEscape(quick = false) {
+function scheduleEscape(quick = false, forceWorker = false) {
   if (state.autoZoom) return;
   if (player) haltAutoZoom();
   const targetView = pictureView() || state.view;
   if (!targetView) return;
-  if (paintGpuFrame(targetView, viewBox(), true)) return;
+  if (!forceWorker && paintGpuFrame(targetView, viewBox(), true)) {
+    if (state.zoomQueued && !refine.key) startAutoZoom();
+    return;
+  }
+  cancelRefine();
+  state.gpuKey = "";
   const epoch = state.epoch;
   const fractalAt = state.fractalId;
   state.exploreToken += 1;
@@ -2027,7 +2030,7 @@ function startAutoZoom() {
       state.cursorParam = null;
       scheduleEscape();
     }
-    if (state.flightJob) {
+    if (state.flightJob || refine.key) {
       state.zoomQueued = true;
       renderChrome();
       return;
