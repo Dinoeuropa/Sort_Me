@@ -14,7 +14,7 @@ function opening() {
   const start = presetById("mandelbrot", "classic");
   const state = {
     home: start, view: start, finished: true, fractalId: "mandelbrot", baseDepth: 48,
-    epoch: 0, exploreToken: 0, shownJob: 0, flightJob: 0, autoZoom: false,
+    epoch: 0, exploreToken: 0, shownJob: 0, flightJob: 0, autoZoom: false, shownCap: 48,
   };
   const page = {
     ...views, viewOffset, ZoomPlayer, autoZoomTarget, state, player: null, zoomFrame: 0,
@@ -48,12 +48,44 @@ function opening() {
     "usingReactiveFrame", "startAutoZoom", "capturePlate", "cancelGlide", "cancelRefine",
     "freezeCursor", "wakeZoom", "requestDetail", "canExplore", "paintGpuFrame",
     "displayRaster", "holdShownFrame", "sharpenGpuFrame", "renderJob",
+    "shiftPicture", "zoomInsidePlate", "stopAutoZoom", "haltAutoZoom", "resetExplore",
   ];
   const callbacks = functions.map(name => source.match(new RegExp(`function ${name}\\([^]*?\\n\\}`))[0]);
   callbacks.push(source.match(/document.addEventListener\("visibilitychange"[^]*?\n\}\);/)[0]);
   runInNewContext(callbacks.join("\n"), page);
   return page;
 }
+
+test("manual navigation at extreme depth keeps the paused player available to resume or reset", () => {
+  const page = opening();
+  const deep = {...page.state.view, scale: 1.5, scaleExp: -33238};
+  page.state.view = deep;
+  page.startAutoZoom();
+  const player = page.player;
+  page.stopAutoZoom();
+  page.shiftPicture(50, 50, .5, 0, 0);
+  page.shiftPicture(0, 0, 1, 5, 3);
+  assert.equal(page.state.flightJob, 0);
+  assert.equal(page.player, player);
+  assert.equal(page.state.view, deep);
+  page.startAutoZoom();
+  assert.equal(page.player, player);
+  assert.equal(player.clock.paused, false);
+  page.resetExplore();
+  assert.equal(page.player, null);
+  assert.equal(page.state.view.scale, page.state.home.scale);
+  assert.ok(page.state.flightJob);
+});
+
+test("pausing at a worker-only depth never submits deep jobs to the legacy renderer", () => {
+  const page = opening();
+  page.state.view = {...page.state.home, scale: 2 ** -120};
+  page.startAutoZoom();
+  page.stopAutoZoom();
+  page.shiftPicture(0, 0, 1, 5, 3);
+  assert.equal(page.state.flightJob, 0);
+  assert.ok(page.player);
+});
 
 test("a reactive Julia preview is not captured until all Mandelbrot GPU bands replace it", () => {
   const page = opening();

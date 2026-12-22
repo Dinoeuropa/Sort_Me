@@ -1007,7 +1007,9 @@ export function pointBudget(baseCount, magnification, maxCount) {
  * change in span, a small plain double, so a double-double center keeps its digits.
  */
 export function zoomEscape(view, factor, px, py, width, height, homeScale) {
-  const applied = appliedFactor(escapeMagnification({ scale: homeScale }, view), factor);
+  const magnification = escapeMagnification({ scale: homeScale }, view);
+  if (hasScaleExp(view) || !Number.isFinite(magnification)) return view;
+  const applied = appliedFactor(magnification, factor);
   const scale = view.scale / applied;
   const aspect = width / Math.max(1, height);
   const nx = px / Math.max(1, width) - 0.5;
@@ -1017,6 +1019,7 @@ export function zoomEscape(view, factor, px, py, width, height, homeScale) {
 }
 
 export function panEscape(view, dx, dy, width, height) {
+  if (hasScaleExp(view)) return view;
   const spanY = view.scale;
   const spanX = view.scale * (width / Math.max(1, height));
   const ySign = view.flipY ? -1 : 1;

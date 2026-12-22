@@ -355,7 +355,7 @@ function renderChrome() {
   else if (state.finished) statusEl.textContent = "Drawn";
   else statusEl.textContent = "Ready";
   const reactive = isReactive();
-  const canZoom = state.finished && !state.running && !state.autoZoom;
+  const canZoom = Boolean(canExplore());
   zoomInButton.disabled = !canZoom;
   zoomOutButton.disabled = !canZoom;
   zoomResetButton.disabled = !(state.finished && !state.running && state.home);
@@ -369,7 +369,7 @@ function renderChrome() {
   playbackButton.textContent = autoZoomButton.textContent = action;
   zoomSpeedOut.textContent = zoomSpeedLabel(zoomSpeedInput.value);
   const pinned = Boolean(state.pinnedTarget);
-  pinButton.disabled = !canAutoZoom() || state.autoZoom;
+  pinButton.disabled = !canAutoZoom() || state.autoZoom || (Boolean(player) && !canZoom);
   pinButton.setAttribute("aria-pressed", String(pinned));
   pinButton.textContent = pinned ? "Pinned" : "Pin";
   modeBadge.hidden = !(canAutoZoom() && state.finished && !state.running);
@@ -894,6 +894,7 @@ function exploredLevel() {
 /** The note never changes during auto zoom, so the frame above it keeps its size while the view moves. */
 function zoomNote(fractal) {
   if (state.autoZoom) return fractal.note;
+  if (player && !canExplore()) return "Manual navigation is unavailable at this depth. Resume zoom or Reset.";
   if (!state.finished || !state.home || !state.view) return fractal.note;
   const magnification = currentMagnification();
   if (magnification < 1.05 && magnification > 0.95) return fractal.note;
@@ -908,7 +909,12 @@ function canvasIsBlank() {
 }
 
 function canExplore() {
-  return state.finished && !state.running && state.home && state.view && !state.autoZoom;
+  if (!state.finished || state.running || !state.home || !state.view || state.autoZoom) return false;
+  // A manual change disposes the player and switches to the legacy renderer.
+  // Keep worker-only views and the specialized deep reference with the player.
+  return !player || (!Number.isInteger(state.view.scaleExp)
+    && scaleLog(state.view) >= (state.pinnedTarget ? -48 : -92)
+    && gpuDepthMode(state.view, canvas.height) !== "deep");
 }
 
 function canAutoZoom(id = state.fractalId) {
@@ -1843,7 +1849,7 @@ function sharpenGpuFrame(key, dest, shared) {
  * is on screen. Stopping a deep dive paints the screen in bands instead of one supersampled sheet.
  */
 function scheduleEscape(quick = false, forceWorker = false) {
-  if (state.autoZoom) return;
+  if (state.autoZoom || (player && !canExplore())) return;
   if (player) haltAutoZoom();
   const targetView = pictureView() || state.view;
   if (!targetView) return;
@@ -2430,7 +2436,7 @@ window.addEventListener("keydown", (event) => {
   } else if (event.key === "-" && canExplore()) {
     event.preventDefault();
     zoomOutButton.click();
-  } else if (event.key === "0" && canExplore()) {
+  } else if (event.key === "0" && !zoomResetButton.disabled) {
     event.preventDefault();
     resetExplore();
   }
