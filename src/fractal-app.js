@@ -183,6 +183,7 @@ const state = {
   flightJob: 0,
   flightView: null,
   autoZoom: false,
+  zoomQueued: false,
   reactive: true,
   pinnedTarget: null,
   cursorParam: null,
@@ -359,14 +360,12 @@ function renderChrome() {
   zoomOutButton.disabled = !canZoom;
   zoomResetButton.disabled = !(state.finished && !state.running && state.home);
   autoZoomButton.hidden = !canAutoZoom();
-  // Don't capture the low-resolution construction preview (or a reactive
-  // Julia preview) as the starting Mandelbrot image.
-  const preview = state.flightJob && !player;
-  autoZoomButton.disabled = !(state.finished && !state.running && canAutoZoom()) || Boolean(preview || usingReactiveFrame());
+  autoZoomButton.disabled = !(state.finished && !state.running && canAutoZoom());
   autoZoomButton.setAttribute("aria-pressed", String(state.autoZoom));
   playbackButton.disabled = autoZoomButton.disabled;
   zoomTools.hidden = autoZoomButton.hidden || !state.finished || state.running;
-  const action = player?.failed ? "Retry zoom" : state.autoZoom ? "Pause zoom" : player ? "Resume zoom" : "Autopilot";
+  const action = state.zoomQueued ? "Cancel zoom" : player?.failed ? "Retry zoom"
+    : state.autoZoom ? "Pause zoom" : player ? "Resume zoom" : "Autopilot";
   playbackButton.textContent = autoZoomButton.textContent = action;
   zoomSpeedOut.textContent = zoomSpeedLabel(zoomSpeedInput.value);
   const pinned = Boolean(state.pinnedTarget);
@@ -917,7 +916,7 @@ function canAutoZoom(id = state.fractalId) {
 }
 
 function isReactive(id = state.fractalId) {
-  return canAutoZoom(id) && state.reactive && !state.autoZoom && !player;
+  return canAutoZoom(id) && state.reactive && !state.autoZoom && !player && !state.zoomQueued;
 }
 
 function zoomSpeedLabel(speed) {
@@ -1897,8 +1896,14 @@ function scheduleEscape(quick = false) {
     if (state.plate) state.plate.draft = adopted && longEdge > 0;
     state.cursorDirty = false;
     requestDetail(glide.factor === 1 && glide.panX === 0 && glide.panY === 0);
+    if (state.zoomQueued && !state.flightJob) startAutoZoom();
   }).catch(() => {
     state.exploring = false;
+    if (state.epoch === epoch && state.zoomQueued && !state.flightJob) {
+      state.zoomQueued = false;
+      error.textContent = "Could not prepare the starting image. Retry Autopilot.";
+      renderChrome();
+    }
   });
 }
 
@@ -1982,6 +1987,7 @@ function haltAutoZoom() {
   cancelAnimationFrame(zoomFrame);
   player?.dispose();
   player = null;
+  state.zoomQueued = false;
   state.autoZoom = false;
   state.frozenParam = null;
 }
@@ -2015,6 +2021,18 @@ function startAutoZoom() {
     player.resume(performance.now());
   } else {
     cancelGlide();
+    // Keep a fast click while the construction preview or a reactive
+    // Julia image is being replaced. Start the clock with the actual view.
+    if (usingReactiveFrame()) {
+      state.cursorParam = null;
+      scheduleEscape();
+    }
+    if (state.flightJob) {
+      state.zoomQueued = true;
+      renderChrome();
+      return;
+    }
+    state.zoomQueued = false;
     cancelRefine();
     state.epoch++;
     state.exploreToken++;
@@ -2234,7 +2252,10 @@ zoomOutButton.addEventListener("click", () => {
 });
 zoomResetButton.addEventListener("click", resetExplore);
 autoZoomButton.addEventListener("click", () => {
-  if (state.autoZoom) stopAutoZoom();
+  if (state.zoomQueued) {
+    state.zoomQueued = false;
+    renderChrome();
+  } else if (state.autoZoom) stopAutoZoom();
   else startAutoZoom();
 });
 playbackButton.addEventListener("click", () => autoZoomButton.click());

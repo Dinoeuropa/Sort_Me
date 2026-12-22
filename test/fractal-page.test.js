@@ -315,3 +315,10 @@ test("the fullscreen exit stays reachable during cursor previews and pending dra
   assert.doesNotMatch(controls.match(/zoomTools.hidden = (.*);/)[1], /disabled|preview/);
   assert.match(controls, /playbackButton.disabled = autoZoomButton.disabled/);
 });
+
+test("a click during the settled render queues playback instead of disabling it", () => {
+  const controls = fractalApp.match(/function renderChrome\([^]*?\n\}/)[0];
+  assert.doesNotMatch(controls.match(/autoZoomButton.disabled = (.*);/)[1], /preview|usingReactiveFrame/);
+  assert.match(fractalApp.match(/function scheduleEscape\([^]*?\n\}/)[0], /if \(state\.zoomQueued && !state\.flightJob\) startAutoZoom\(\)/);
+  assert.match(fractalApp.match(/function haltAutoZoom\([^]*?\n\}/)[0], /state\.zoomQueued = false/);
+});
