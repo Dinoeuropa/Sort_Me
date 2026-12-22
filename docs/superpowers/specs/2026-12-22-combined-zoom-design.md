@@ -168,6 +168,19 @@ of each axis, not just two endpoints: for the current path each edge is
 inside the interval. Split at the centring transition. Render only tiles
 intersecting the bounded sweep, at the smallest required pitch. Recheck
 actual coverage at every draw. Keep this path for motion that does not nest.
+If consecutive predicted refresh footprints are disjoint, schedule those
+footprints individually, not a giant strip of invisible intervening world.
+Reproject at the actual timestamp; a prediction error is still a miss if
+it exposes an uncovered area.
+
+`capturePlate` copies the visible rectangle. Extra backing pixels do
+not give it extra world extent. At speed 50, `viewAt` after 1/60 s moves
+Mini by 0.296 screen widths; the 10⁶× centred manual start in
+`test/zoom-player.test.js` moves by 312.5 screen heights. For ordinary
+starts, prioritise the first exposed edge during Draw and invalidate it
+if the target changes. Report Draw cost, click-to-motion and all speculative
+work. If the edge cannot be ready, count a miss rather than delaying the
+clock. No amount of queue tuning can cover an unseen edge from a snapshot.
 
 ### 3. Reuse without seams or invented detail
 
@@ -191,6 +204,12 @@ contract. Recolour cached counts asynchronously on CPU or in a GPU shader.
 Do not mix local palette fits. For discontinuous level changes compare a
 narrow overlap rendered on both grids; blend only where **both** meet
 the density and colour contract. Charge all such work to the experiment.
+The precoloured opening snapshot must carry its actual fit, palette ID
+and cap. Colour adjoining samples with that exact contract while the
+snapshot remains eligible. If metadata is absent or the required cap
+changes, use retained raw samples or a complete compatible replacement;
+do not mix an unknown snapshot with newly fitted tiles. Include the first
+mixed frame in the seam and density checks.
 
 For each draw, clip contributing rectangles to the output and partition
 at their edges. Every covered cell must have a valid owner. Measure the
@@ -221,8 +240,13 @@ and independent presentation traces. A missing timer is not zero cost.
 Evaluate WebGPU only as a separate alternative on supported devices if
 WebGL2 misses the budget; require the same tests and fallback.
 
-Keep a recoverable CPU source or regenerate missing regions through the
-worker pool on GPU loss. Reserve bytes **before** allocating, including
+Before committing a displayed view, retain its transform, colour contract
+and independently surviving CPU samples or a loss-safe copy of that image.
+Verify the 2D presenter can reconstruct it without a live GPU or worker.
+Do not enable a GPU-only path that cannot meet this condition. On GPU
+loss restore that view, then request missing future regions through the
+worker pool. Inject simultaneous GPU and worker loss to check the hold.
+Reserve bytes **before** allocating, including
 workers' output, staging, atlas padding, retained references, fallback
 and pending transfers. Start the 1080p experiment at a 256 MiB application
 allocation ceiling; measure process/GPU memory separately where observable.
@@ -269,13 +293,47 @@ its **failure-handling** assertions while failing continuous playback.
 | --- | --- | --- |
 | 0 | Instrument `zoom-player`, pool and worker boundaries. Replay a known 60 Hz trace, then inject four 50 ms gaps, three soft frames, one hole and one held position separately. | No false positives; exact counts and positions for all injected faults. Distinguish submission, result arrival, installation, draw and presentation. |
 | 1 | Compare batch vs independent dispatch with four workers, 400 queued equal-area tiles, three 4 ms workers and one 16 ms worker. Repeat with reordered completions and cancellation. | ≥90% useful worker utilisation while backlog exists; strictly higher useful tiles/s than batch; one outstanding result per worker, zero stale installs or leaked reservations. |
-| 2 | Test CPU subrectangles, persistent workers and adaptive sizes separately. Reassemble a 53×217 fixture in both orientations including edge tiles. Replay mixed costs, reset and rejected transfers. | Zero mismatched pixels; a 7×17 interior computes 119 values before halos, excluding separately counted palette probes. Zero worker recreation on ordinary replans. End-to-end tile p95 ≤16 ms on each declared workload, including cold requests. |
-| 3 | Replay Classic and Mini from Play, including speed changes, 16 ms and 400 ms simulated producers, a manual 10⁶× start and a cold deep start. Compare independent projected coverage at each refresh. | Zero gaps, stationary steps, blank frames or opening delays beyond the frame budget. Record a failure for any unsustainable profile, including slow Mini; don't remove it from the report. |
+| 2 | Test CPU subrectangles, persistent workers and adaptive sizes separately. Reassemble a 53×217 fixture in both orientations including edge tiles. Replay mixed costs, reset and rejected transfers. | Zero mismatched pixels; a 7×17 interior computes 119 values before halos, excluding separately counted palette probes. Zero worker recreation on ordinary replans. Dispatch-to-install p95 ≤16 ms per workload including cold tiles. Also report cold setup and warm service separately. |
+| 3 | Compare independent projected coverage at every refresh using the opening fixtures below. Replay from Play, including speed changes and a cold deep start. | Zero gaps, stationary steps, blank frames or opening delays beyond the frame budget on continuous fixtures. Overload fixtures must detect every miss and protect displayed depth; never count a hold as continuity. |
 | 4 | Compare rings against the original plate planner on matched 60 s Classic trajectories, shallow and 10³⁰×. Include startup, all discarded and speculative work, halos, probes and retries. | ≥30% fewer actual spatial evaluations per trajectory, no increase in elapsed producer work or late frames, zero density misses. Coordinate fixtures: zero holes, duplicate ownership or misplaced pixels. No visible seams in recorded transitions. |
 | 5 | Replay the same ready-tile stream through 2D and GPU presentation, then repeat with compute enabled, forcing device loss and restoration. | GPU composition p99 <2 ms including uploads used by the frame; zero synchronous readbacks. No presentation regression, fallback restores the same target and valid depth, no stale GPU results. |
 | 6 | A/B each mathematical change with matched full tile grids, including centre and edge tiles at 10¹²× and 10³⁰×. Run independent extreme-depth probes, not just hot repeats. | Combined numeric path ≥2× accepted samples/s on each deep grid versus the unaccelerated branch baseline for this stage, including setup. Zero classification/basin errors; retain the stricter numerical checks below. |
 | 7 | Compare concurrency, CPU/GPU split and buffer recycling against a sustained sweep on the same device. Repeat after a 4× throughput change and allocation refusal. | ≥90% of best sustainable useful throughput within 20 completed jobs, both directions. Ten-minute run stays within the allocation ceiling; no outstanding resources after disposal. |
 | 8 | Integrate only passing changes. Repeat the hardware trials, endurance and regression matrix below. | Every required trial passes independently; report failures and unverified devices separately. |
+
+### Deterministic comparisons
+
+- **Continuous opening:** preserve the existing harness with 3840×2160
+  source pixels over the initial viewport, 1920×1080 destination, speed
+  50 and no extra world margin. A simulated producer accepts one complete
+  interval's missing rectangles at a time, installing all together at
+  submission plus the stated latency, before the first draw at or after
+  that instant. No additional installation delay or prefilled future queue.
+  Request at time zero. Run Classic with 400 ms per interval at 60 Hz
+  for 100 handoffs, checking two ready intervals immediately before each
+  of handoffs 6–100. Run Mini at 16 ms per interval, drawing every 16 ms
+  through 512 ms; check the first translated frame too. These are planner
+  tests, not per-tile latency or device throughput results.
+- **Overload:** rerun Mini and the manual 10⁶× case without speculative
+  coverage at 400 ms per interval. Verify the viewport-only source cannot
+  cover the new edges. Log partial coverage immediately, hold only when
+  disjoint, count every held position, and recover at the requested position
+  when coverage returns. Test speed changes at 8 and 42 ms separately.
+  Keep the failed continuity result visible. The physical Classic trials
+  below have no opening exemption or artificial 2× sampling headroom.
+- **Seams:** replay coordinate ramps, alternating one-pixel stripes and
+  actual fractal samples at the first mixed frame and immediately before,
+  at and after each grid change. Independently composite the same underlying
+  grids without tile cuts using the declared filter, ownership and palette.
+  Require every RGB channel within one 8-bit level of that reference in
+  a four-output-pixel strip on each side of every join. Use test-only
+  captures outside timed trials. Review the motion recording as well:
+  a visible level boundary is a rejection even if the tile oracle passed.
+- **Presentation:** compare median paired GPU minus 2D differences for
+  p99 interval, maximum interval, missed-frame count and presented fps:
+  require ≤0 ms, ≤0 ms, ≤0 and ≥0 fps respectively. Apply the absolute
+  hardware limits independently. Test device-loss recovery outside the
+  healthy-device timing comparison and record any lost frames separately.
 
 ### Measurement protocol
 
