@@ -29,9 +29,18 @@ self.onmessage = async ({ data }) => {
       render = await tileRenderer(data.job, gpu);
       id = data.id;
     }
-    const result = render(data.tile);
-    const transfer = result.bitmap ?? result.pixels.buffer;
-    self.postMessage({ id, ...result }, [transfer]);
+    let result = render(data.tile);
+    if (result.bitmap) {
+      try {
+        self.postMessage({ id, ...result }, [result.bitmap]);
+        return;
+      } catch {
+        result.bitmap.close();
+        render = await tileRenderer(data.job);
+        result = render(data.tile);
+      }
+    }
+    self.postMessage({ id, ...result }, [result.pixels.buffer]);
   } catch (error) {
     self.postMessage({ id: data.id, error: error.message || "Tile rendering failed" });
   }
