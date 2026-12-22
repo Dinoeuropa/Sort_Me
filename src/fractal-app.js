@@ -361,10 +361,11 @@ function renderChrome() {
   autoZoomButton.hidden = !canAutoZoom();
   // Don't capture the low-resolution construction preview (or a reactive
   // Julia preview) as the starting Mandelbrot image.
-  const preview = state.flightJob && !player && canvas.height < 1080;
+  const preview = state.flightJob && !player;
   autoZoomButton.disabled = !(state.finished && !state.running && canAutoZoom()) || Boolean(preview || usingReactiveFrame());
   autoZoomButton.setAttribute("aria-pressed", String(state.autoZoom));
-  zoomTools.hidden = autoZoomButton.hidden || autoZoomButton.disabled;
+  playbackButton.disabled = autoZoomButton.disabled;
+  zoomTools.hidden = autoZoomButton.hidden || !state.finished || state.running;
   const action = player?.failed ? "Retry zoom" : state.autoZoom ? "Pause zoom" : player ? "Resume zoom" : "Autopilot";
   playbackButton.textContent = autoZoomButton.textContent = action;
   zoomSpeedOut.textContent = zoomSpeedLabel(zoomSpeedInput.value);

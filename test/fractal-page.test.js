@@ -309,3 +309,9 @@ test("reset during auto zoom refreshes the reactive badge", () => {
   assert.match(reset, /haltAutoZoom\(\);/);
   assert.match(reset, /renderChrome\(\);/);
 });
+
+test("the fullscreen exit stays reachable during cursor previews and pending draws", () => {
+  const controls = fractalApp.match(/function renderChrome\([^]*?\n\}/)[0];
+  assert.doesNotMatch(controls.match(/zoomTools.hidden = (.*);/)[1], /disabled|preview/);
+  assert.match(controls, /playbackButton.disabled = autoZoomButton.disabled/);
+});
