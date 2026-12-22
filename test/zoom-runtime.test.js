@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { autoZoomPath, escapeSourceBlit, plateFrame } from "../src/fractal-view.js";
+import { autoZoomPath, escapeSourceBlit, plateFrame, scaleLog } from "../src/fractal-view.js";
 import { autoZoomTarget, presetById } from "../src/fractals.js";
 import {
   ZoomClock, rate, travel, position, distance, viewAt, outputSize, planPlate,
@@ -38,6 +38,18 @@ test("large integer depth never consumes a fractional step", () => {
   }
   assert.ok(zoomCap("mandelbrot", 48, Math.log2(10) * 12000) > 4000000);
   assert.ok(zoomCap("julia", 48, 200) > 16384);
+});
+
+test("restarting at a deep pin preserves its absolute exponent and both coordinate words", () => {
+  const view = viewAt(path,position(39864n,.25));
+  const pin = {x:view.centerX,y:view.centerY,xLo:view.centerXLo,yLo:view.centerYLo};
+  const continued = autoZoomPath(view,pin);
+  for (const n of [0, .125, 6, 801]) {
+    const next = viewAt(continued,position(0n,n));
+    near(scaleLog(next),scaleLog(view)-n);
+    assert.equal(next.centerXLo,pin.xLo);
+    assert.equal(next.centerYLo,pin.yLo);
+  }
 });
 
 test("1080 rows at minimum, DPR and aspect preserved within rounding error", () => {

@@ -44,7 +44,7 @@ export function viewAt(path, at, ahead = 0) {
   // Resolve the center once it has stopped translating. Keep the fractional
   // scale in the mantissa instead of subtracting it from the large exponent.
   const log = Math.log2(path.start.scale) - fraction;
-  const exp = BigInt(Math.floor(log)) - whole;
+  const exp = BigInt(path.start.scaleExp ?? 0) + BigInt(Math.floor(log)) - whole;
   if (!Number.isSafeInteger(Number(exp))) throw new RangeError("Worker scale exceeds numeric address space");
   return {
     ...autoZoomView(path, 6),

@@ -219,7 +219,7 @@ export function autoZoomPath(start, target, floor = 5e-12, floorExp = null) {
   const aim = { centerX: target.x, centerY: target.y, centerXLo: target.xLo || 0, centerYLo: target.yLo || 0 };
   const offset = viewOffset(aim, start);
   return {
-    start: { centerX: start.centerX, centerY: start.centerY, scale: start.scale, flipY: Boolean(start.flipY) },
+    start: { ...centerOf(start), scale: start.scale, scaleExp: start.scaleExp, flipY: Boolean(start.flipY) },
     target: deep ? { x: target.x, y: target.y, xLo: target.xLo || 0, yLo: target.yLo || 0 } : { x: target.x, y: target.y },
     offsetX: offset.dx / start.scale,
     offsetY: offset.dy / start.scale,
@@ -227,14 +227,14 @@ export function autoZoomPath(start, target, floor = 5e-12, floorExp = null) {
   };
 }
 
-/** The camera at a point on the path. Octaves past the deepest point keep diving, for the dissolve. */
+/** The camera at a point on the path. Live playback has no endpoint. */
 export function autoZoomView(path, octave) {
   const o = Math.max(0, Number.isFinite(octave) ? octave : 0);
   const p = Math.min(1, o / AUTO_ENTER_OCTAVES);
   // The target slides to the center at a steady rate. A smoothstep here sped up, then slowed down.
   const keep = 1 - p;
-  const logScale = Math.log2(path.start.scale) - o;
-  const plain = logScale > -900;
+  const logScale = scaleLog(path.start) - o;
+  const plain = logScale > -900 && !hasScaleExp(path.start);
   const scale = plain ? path.start.scale * 2 ** -o : 2 ** (logScale - Math.floor(logScale));
   const dx = plain ? -path.offsetX * keep * scale : 0;
   const dy = plain ? -path.offsetY * keep * scale : 0;
