@@ -8,7 +8,7 @@ export class ZoomPool {
     this.capacity = new Parallelism(Math.max(1, cores - 1));
     this.workers = [];
     this.serial = 0;
-    this.rows = 32;
+    this.rows = 96;
   }
 
   cancel() {
@@ -17,9 +17,18 @@ export class ZoomPool {
     this.workers = [];
   }
 
+  // If scheduling itself takes a refresh, halving on every callback turns
+  // the job into thousands of round trips. Amortize that cost on cheap tiles.
+  tune(elapsed, backend, width) {
+    const min = backend === "extended" ? 1 : Math.max(8, Math.floor(131072 / width));
+    if (elapsed > 16) this.rows = Math.max(min, this.rows >> 1);
+    else if (elapsed < 8) this.rows = Math.min(256, this.rows + 12);
+  }
+
   run(job, receive, done, fail) {
     const id = ++this.serial;
     const cursor = new TileCursor(job.width, job.height);
+    if (job.cap > 16384 || job.preset.scaleExp != null) this.rows = 1;
     const abort = error => {
       if (id !== this.serial) return;
       this.cancel();
@@ -55,8 +64,7 @@ export class ZoomPool {
             const elapsed = Math.max(.1, performance.now() - start);
             this.capacity.record(tiles.length, elapsed, area);
             // Include transfer and composition time, not only shader time.
-            if (elapsed > 16) this.rows = Math.max(1, this.rows >> 1);
-            else if (elapsed < 8) this.rows = Math.min(256, this.rows + 12);
+            this.tune(elapsed, data.backend, job.width);
             batch();
           } catch (error) {
             abort(error);

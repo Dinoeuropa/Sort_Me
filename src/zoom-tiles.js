@@ -25,6 +25,17 @@ export class TileCursor {
   }
 }
 
+// The moving camera always carries two words, but using the perturbation
+// loop unnecessarily costs an order of magnitude on shallow CPU frames.
+export function cpuPreset(view, height) {
+  const pixel = view.scale / height;
+  const unit = Math.max(1, Math.abs(view.centerX), Math.abs(view.centerY)) * Number.EPSILON;
+  if (view.scaleExp != null || pixel < 4096 * unit ||
+    Math.hypot(view.centerXLo ?? 0, view.centerYLo ?? 0) > pixel / 4096) return view;
+  const {centerXLo, centerYLo, ...direct} = view;
+  return direct;
+}
+
 function ordinaryPixels(job, fit, tile) {
   const { fractalId, preset, width, height, cap, paletteId } = job;
   const { iterations, basins } = escapeBand(fractalId, preset, width, height, cap, tile.y, tile.height);
@@ -77,7 +88,8 @@ export async function tileRenderer(job, paint) {
     || (preset.pinned && depth === "deep")) {
     return extendedRenderer(job);
   }
-  const probe = openPaletteProbe(fractalId, preset, width, height, cap, 4);
+  const cpu = {...job, preset: cpuPreset(preset, height)};
+  const probe = openPaletteProbe(fractalId, cpu.preset, width, height, cap, 4);
   let fit = null;
   while (probe && !fit) fit = probe.step();
   fit ??= { floor: 0, top: cap };
@@ -98,6 +110,6 @@ export async function tileRenderer(job, paint) {
       }
       paint = null;
     }
-    return { pixels: ordinaryPixels(job, fit, tile), backend: "cpu" };
+    return { pixels: ordinaryPixels(cpu, fit, tile), backend: "cpu" };
   };
 }

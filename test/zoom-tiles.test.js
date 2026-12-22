@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { escapeBand, presetById } from "../src/fractals.js";
 import { paintEscape } from "../src/palettes.js";
-import { TileCursor, tileRenderer } from "../src/zoom-tiles.js";
+import { TileCursor, tileRenderer, cpuPreset } from "../src/zoom-tiles.js";
+import { ZoomPool } from "../src/zoom-pool.js";
 
 const job = {
   fractalId: "mandelbrot", preset: presetById("mandelbrot", "classic"),
@@ -50,4 +51,20 @@ test("a lost GPU returns CPU pixels, not an empty transferable", async () => {
   const result = render({x:0,y:0,width:53,height:2});
   assert.equal(result.pixels.length, 53*2*4);
   assert.equal(result.pixels[3], 255);
+});
+
+test("direct CPU jobs do not construct a perturbation reference for a subpixel low word", () => {
+  const shallow = {...job.preset, centerXLo: 1e-17, centerYLo: 0};
+  assert.equal(cpuPreset(shallow,1080).centerXLo, undefined);
+  const deep = {...shallow, scale: 1e-16};
+  assert.equal(cpuPreset(deep,1080),deep);
+  assert.equal(cpuPreset({...shallow,scaleExp:-1100},1080).centerXLo,1e-17);
+});
+
+test("fixed transfer latency cannot shrink ordinary batches to one row per trip", () => {
+  const pool = new ZoomPool(4);
+  for (let i = 0; i < 100; i++) pool.tune(40, "cpu", 1920);
+  assert.ok(pool.rows >= 32);
+  for (let i = 0; i < 100; i++) pool.tune(40, "extended", 1920);
+  assert.equal(pool.rows, 1);
 });
