@@ -72,14 +72,22 @@ export function outputSize({width, height, dpr}) {
 /** Each plate has its own interval of usable density, not just a larger viewport.
  * Bound the size of a single allocation; use more jobs for longer forecasts. */
 export function planPlate(path, at, dest, speed, latency, still = false) {
-  const span = still ? 0 : Math.min(.56, Math.max(.25, travel(speed, latency) * 1.4));
-  const views = Array.from({ length: 5 }, (_, i) => viewAt(path, at, i * span / 4));
-  const last = views.at(-1);
-  const view = still ? last : coverViews(views, dest.width / dest.height, 1.08);
-  const ratio = scaleRatio(view, last);
-  const height = Math.ceil(dest.height * ratio) + (still ? 0 : 1);
-  const width = Math.ceil(dest.width * height / dest.height);
-  return { at, span, view, width, height, logScale: scaleLog(last) };
+  let span = still ? 0 : Math.min(.56, Math.max(.25, travel(speed, latency) * 1.4));
+  // A distant target can translate by millions of screen widths in a
+  // fraction of an octave. Shorten the job, never the camera's travel.
+  for (let i = 0; i < 48; i++, span /= 2) {
+    const views = Array.from({ length: 5 }, (_, i) => viewAt(path, at, i * span / 4));
+    const last = views.at(-1);
+    const view = still ? last : coverViews(views, dest.width / dest.height, 1.08);
+    const height = Math.ceil(dest.height * scaleRatio(view, last)) + (still ? 0 : 1);
+    const width = Math.ceil(dest.width * height / dest.height);
+    if (height <= Math.ceil(dest.height * 5 / 3) && Math.max(width, height) <= 8192 &&
+        width * height <= 4096 ** 2) {
+      return { at, span, view, width, height, logScale: scaleLog(last) };
+    }
+    if (still) break;
+  }
+  throw new RangeError("Zoom surface exceeds the render budget");
 }
 
 /** Rolling local telemetry. Counters include frames that have left the ring. */

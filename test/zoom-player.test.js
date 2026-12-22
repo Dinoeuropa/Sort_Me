@@ -1,12 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { autoZoomPath } from "../src/fractal-view.js";
+import { autoZoomPath, escapeSourceBlit, plateFrame, zoomEscape } from "../src/fractal-view.js";
 import { autoZoomTarget, presetById } from "../src/fractals.js";
 import { position, distance, rate, viewAt } from "../src/zoom-runtime.js";
 import { ZoomPlayer } from "../src/zoom-player.js";
 
-function harness(at = position()) {
-  const start = presetById("mandelbrot", "classic");
+function harness(at = position(), start = presetById("mandelbrot", "classic"), id = "mandelbrot") {
   const work = [];
   const draws = [];
   const errors = [];
@@ -15,12 +14,12 @@ function harness(at = position()) {
     setTransform() {},
   };
   const canvas = { width: 1920, height: 1080, getContext: () => context };
-  const path = autoZoomPath(start,autoZoomTarget("mandelbrot",start));
+  const path = autoZoomPath(start,autoZoomTarget(id,start));
   const player = new ZoomPlayer({
     canvas, path, at,
     initial: {canvas: {width: 3840, height: 2160}, view: viewAt(path, at), cap: 48},
     home: start, base: 48, speed: 50, now: 0,
-    render: view => ({preset:view,fractalId:"mandelbrot",paletteId:"classic"}),
+    render: view => ({preset:view,fractalId:id,paletteId:"classic"}),
     fail: error => errors.push(error),
     makeCanvas: () => ({getContext: () => context}),
     pool: {
@@ -31,6 +30,76 @@ function harness(at = position()) {
   return {player,work,draws,errors};
 }
 const dest = {width:1920,height:1080};
+
+const classic = presetById("mandelbrot", "classic");
+for (const [id, name, start] of [
+  ["mandelbrot", "Mini", presetById("mandelbrot", "mini")],
+  ["burning", "Mast", presetById("burning", "mast")],
+  ["mandelbrot", "manual", zoomEscape(classic, 1e6, 960, 540, 1920, 1080, classic.scale)],
+]) {
+  test(`${name} plans a bounded, fully sampled pan interval`, () => {
+    const {player} = harness(position(), start, id);
+    player.frame(0, dest);
+    const {width, height, view, at, span} = player.pending;
+    assert.ok(width <= 3200 && height <= 1800 && width * height <= 5760000, `${width}×${height}`);
+    assert.ok(span > 0 && span < .25);
+    assert.ok(distance(at, position()) <= .4 * rate(50), "do not assume 800ms initial coverage");
+    for (let i = 0; i <= 10; i++) {
+      const camera = viewAt(player.path, at, span * i / 10);
+      const crop = escapeSourceBlit(plateFrame(view, width, height), camera, 1920, 1080);
+      assert.ok(crop.sw >= 1920 && crop.sh >= 1080);
+      assert.ok(crop.dw >= 1919.99 && crop.dh >= 1079.99);
+    }
+  });
+}
+
+test("a missed Mini pan holds the last displayed depth until the producer catches up", () => {
+  const {player, work, draws, errors} = harness(position(), presetById("mandelbrot", "mini"));
+  player.frame(0, dest);
+  const shown = player.frame(16, dest);
+  const held = player.displayed;
+  draws.length = 0;
+  for (const ms of [60, 200, 390]) {
+    assert.deepEqual(player.frame(ms, dest), shown);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(player.displayed, held);
+    assert.equal(player.history.frames.at(-1).density, 0);
+    assert.equal(player.history.frames.at(-1).travel, 0);
+    assert.ok(Math.abs(distance(player.clock.at, position()) - rate(50) * ms / 1000) < 1e-9);
+  }
+  assert.equal(draws.length, 0);
+  work.shift().done(400);
+  player.frame(400, dest);
+  assert.deepEqual(errors, []);
+  assert.ok(Math.abs(distance(player.displayed, position()) - .4 * rate(50)) < 1e-9);
+  assert.ok(player.history.frames.at(-1).density >= 1);
+  assert.deepEqual(player.view, viewAt(player.path, player.clock.at));
+  for (const ms of [800, 1200]) {
+    work.shift().done(ms);
+    player.frame(ms, dest);
+    assert.ok(Math.abs(distance(player.displayed, position()) - ms * rate(50) / 1000) < 1e-9);
+    assert.ok(player.history.frames.at(-1).density >= 1);
+  }
+});
+
+test("reject excessive canvas edge or area before allocating a zoom surface", () => {
+  for (const size of [{width: 12000, height: 1080}, {width: 5000, height: 4000}]) {
+    const {player, errors, work} = harness();
+    player.frame(0, size);
+    assert.equal(work.length, 0);
+    assert.match(errors[0].message, /render budget/);
+  }
+});
+
+test("a disjoint opening cannot wait past source exhaustion", () => {
+  const {player, errors} = harness(position(), presetById("mandelbrot", "mini"));
+  const start = player.frame(0, dest);
+  assert.deepEqual(player.frame(100, dest), start);
+  assert.equal(errors.length, 0);
+  assert.deepEqual(player.frame(60000, dest), start);
+  assert.equal(errors.length, 1);
+  assert.equal(player.failed, true);
+});
 
 test("monitor includes first-frame travel and splits speed changes at input time", () => {
   const {player, draws} = harness(position(12n, .99));

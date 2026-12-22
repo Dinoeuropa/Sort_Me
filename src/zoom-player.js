@@ -1,4 +1,4 @@
-import { escapeSourceBlit, plateFrame, scaleLog, ORBIT_STEP } from "./fractal-view.js";
+import { escapeSourceBlit, plateFrame, scaleLog, scaleRatio, ORBIT_STEP } from "./fractal-view.js";
 import { ZoomClock, History, distance, offset, planPlate, travel, viewAt, zoomCap } from "./zoom-runtime.js";
 import { ZoomPool } from "./zoom-pool.js";
 
@@ -107,14 +107,20 @@ export class ZoomPlayer {
     if (this.pending || this.future.length >= 2 || (still && this.refined)) return;
     const tail = this.future.at(-1) ?? this.current;
     let at = tail.at ? offset(tail.at, tail.span) : this.clock.at;
+    const lead = travel(this.clock.speed, this.latency);
     if (still || this.replan) at = this.clock.at;
     else if (!tail.at) {
       const headroom = Math.log2(Math.min(tail.canvas.height / dest.height, tail.canvas.width / dest.width));
-      at = offset(at, Math.max(0, Math.min(headroom, travel(this.clock.speed, 2 * this.latency))));
-    } else if (distance(at, this.clock.at) < 0) {
+      const ahead = Math.max(0, Math.min(headroom, 2 * lead));
+      // Extra pixels buy time for a centered zoom, not for a pan off the snapshot.
+      const crop = blit(tail, viewAt(this.path, at, Math.max(ahead, lead)), dest);
+      const covered = crop && crop.dw >= dest.width - .01 && crop.dh >= dest.height - .01;
+      at = offset(at, covered ? ahead : lead);
+    } else if (distance(at, this.clock.at) < 0 ||
+        (distance(at, this.clock.at) < lead && !blit(tail, viewAt(this.path, this.clock.at, lead), dest))) {
       // Skip obsolete work, not elapsed camera time. A slow worker should
       // render where the camera will be when it finishes.
-      at = offset(this.clock.at, travel(this.clock.speed, Math.min(1200, this.latency)));
+      at = offset(this.clock.at, lead);
     }
     this.replan = false;
     const plan = planPlate(this.path, at, dest, this.clock.speed, this.latency, still);
@@ -157,6 +163,16 @@ export class ZoomPlayer {
     });
   }
 
+  record(now, dest, density, at) {
+    this.history.add({
+      gap: now - this.last, age: now - this.current.born, density,
+      width: dest.width, height: dest.height, ready: this.future.length,
+      speed: this.clock.speed, travel: distance(at, this.displayed),
+      backend: this.current.backend ?? "snapshot", workers: this.pool.capacity?.width ?? 0,
+    });
+    this.last = now;
+  }
+
   frame(now, dest) {
     if (this.disposed || this.failed) return this.view;
     try {
@@ -175,13 +191,25 @@ export class ZoomPlayer {
       const at = this.clock.tick(now);
       const view = viewAt(this.path, at);
       while (this.future.length && distance(at, this.future[0].at) >= -1e-10) {
+        const next = this.future.shift();
+        if (!blit(next, view, dest)) {
+          release(next);
+          continue;
+        }
         release(this.current);
-        this.current = this.future.shift();
+        this.current = next;
       }
       this.request(now, dest);
       if (this.failed) return this.view;
       const rect = blit(this.current, view, dest);
-      if (!rect || rect.sw <= 1 || rect.sh <= 1) throw new Error("No valid source for this view");
+      if (!rect || rect.sw <= 1 || rect.sh <= 1) {
+        // Distinguish a translated crop from exhausted source resolution.
+        // Never advance the displayed depth while waiting for a new image.
+        const rows = this.current.canvas.height * scaleRatio(view, this.current.view);
+        if (!(rows > 1 && rows * dest.width / dest.height > 1)) throw new Error("No valid source for this view");
+        this.record(now, dest, 0, this.displayed);
+        return this.view;
+      }
       const ctx = this.ctx;
       if (this.canvas.width !== dest.width) this.canvas.width = dest.width;
       if (this.canvas.height !== dest.height) this.canvas.height = dest.height;
@@ -203,15 +231,9 @@ export class ZoomPlayer {
         }
       }
       if (ctx.isContextLost?.()) throw new Error("Display surface lost");
-      this.history.add({
-        gap: now - this.last, age: now - this.current.born, density,
-        width: dest.width, height: dest.height, ready: this.future.length,
-        speed: this.clock.speed, travel: distance(at, this.displayed),
-        backend: this.current.backend ?? "snapshot", workers: this.pool.capacity?.width ?? 0,
-      });
+      this.record(now, dest, density, at);
       this.displayed = at;
       this.view = view;
-      this.last = now;
     } catch (error) {
       this.stop(error);
     }
