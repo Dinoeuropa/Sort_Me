@@ -61,6 +61,11 @@ async function extendedRenderer({fractalId, preset, width, height, cap, paletteI
   for (let i = 0; i < 16; i++) {
     probes.push(at((i % 4 + .5) * width / 4, (Math.floor(i / 4) + .5) * height / 4).iteration);
   }
+  // A uniform grid misses the longest-lived samples near the focus.
+  // Include adjacent pixels so the palette doesn't clip the entire center.
+  for (const dx of [-.5,.5]) for (const dy of [-.5,.5]) {
+    probes.push(at(width / 2 + dx, height / 2 + dy).iteration);
+  }
   const { floor, top } = paletteWindow(probes, cap);
   const range = top - floor + Number(top < cap);
   return tile => {
@@ -85,7 +90,7 @@ export async function tileRenderer(job, paint) {
   const { fractalId, preset, width, height, cap } = job;
   const depth = gpuDepthMode(preset, height);
   if (!depth || cap > ITERATION_LIMIT || (depth !== "deep" && scaleLog(preset) < -92)
-    || (preset.pinned && depth === "deep")) {
+    || (preset.pinned && scaleLog(preset) < -48)) {
     return extendedRenderer(job);
   }
   const cpu = {...job, preset: cpuPreset(preset, height)};

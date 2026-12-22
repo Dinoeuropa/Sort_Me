@@ -55,9 +55,11 @@ export function viewAt(path, at, ahead = 0) {
 
 export function zoomCap(id, base, octaves) {
   const n = Math.max(0, octaves);
-  if (id === "mandelbrot" && n < 400) return escapeIterationCap(id, base, 2 ** n, n);
-  const per = id === "newton" ? 5 : id === "mandelbrot" && n > 400 ? 112 : 96;
-  const cap = base + Math.round(n * per);
+  if (id === "mandelbrot" && n < 32) return escapeIterationCap(id, base, 2 ** n, n);
+  // The seahorse multiplier needs ~104 steps per doubling. Switch slope
+  // before 96 steps/octave falls behind, without jumping at the crossover.
+  const extra = id === "mandelbrot" ? 32 * 96 + (n - 32) * 112 : n * (id === "newton" ? 5 : 96);
+  const cap = base + Math.round(extra);
   if (!Number.isSafeInteger(cap)) throw new RangeError("Iteration offset exceeds numeric address space");
   return cap;
 }

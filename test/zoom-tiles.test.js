@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { escapeBand, presetById } from "../src/fractals.js";
-import { paintEscape } from "../src/palettes.js";
+import { escapeBand, presetById, FRACTALS, autoZoomTarget } from "../src/fractals.js";
+import { autoZoomPath, scaleLog } from "../src/fractal-view.js";
+import { planPlate, position, zoomCap } from "../src/zoom-runtime.js";
+import { paintEscape, paletteWindow } from "../src/palettes.js";
 import { TileCursor, tileRenderer, cpuPreset } from "../src/zoom-tiles.js";
 import { ZoomPool } from "../src/zoom-pool.js";
 
@@ -67,4 +69,52 @@ test("fixed transfer latency cannot shrink ordinary batches to one row per trip"
   assert.ok(pool.rows >= 32);
   for (let i = 0; i < 100; i++) pool.tune(40, "extended", 1920);
   assert.equal(pool.rows, 1);
+});
+
+test("iteration offsets beyond signed words survive palette fitting", () => {
+  const start = 2 ** 32;
+  const fit = paletteWindow([start, start+5, start+10], start+1000);
+  assert.ok(fit.floor > 2 ** 31);
+  assert.ok(fit.top >= start + 10);
+});
+
+async function samplePlate(id, n, pin) {
+  const f = FRACTALS.find(f => f.id === id);
+  const start = f.presets[0];
+  const path = autoZoomPath(start, pin ?? autoZoomTarget(id, start));
+  const at = position(BigInt(Math.floor(n)), n % 1);
+  const {view,width,height,logScale} = planPlate(path, at, {width:1920,height:1080}, 50, 400);
+  const cap = zoomCap(id, f.defaultDepth, scaleLog(start) - logScale);
+  const preset = {...start, ...view, pinned:Boolean(pin)};
+  const render = await tileRenderer({...job, fractalId:id, width, height, preset, cap});
+  const tile = render({x:Math.floor(width/2)-8,y:Math.floor(height/2)-4,width:16,height:8});
+  return {...tile, view};
+}
+
+test("seahorse detail survives the transition between the ordinary and far-depth iteration budgets", async () => {
+  for (const n of [210, 300, 399, 401]) {
+    const {pixels} = await samplePlate("mandelbrot",n);
+    assert.ok(new Set(new Uint32Array(pixels.buffer)).size > 1, `flat tile at ${n}`);
+  }
+});
+
+test("the production path preserves both pin words and uses a local reference at 10²⁰", async () => {
+  const pin = {x:-2, xLo:1e-24, y:0, yLo:0};
+  const {backend,view} = await samplePlate("mandelbrot",20*Math.log2(10),pin);
+  assert.equal(view.centerXLo,pin.xLo);
+  assert.equal(backend,"extended");
+});
+
+test("new tiles at two depths beyond each preset floor and beyond the old seahorse iteration clamp", async () => {
+  for (const [id,n] of [["julia",96],["burning",96],["newton",96],["mandelbrot",33252],["mandelbrot",39864]]) {
+    const first = await samplePlate(id,n);
+    const next = await samplePlate(id,n+.25);
+    assert.ok(scaleLog(next.view) < scaleLog(first.view));
+    assert.equal(next.view.centerX,first.view.centerX);
+    assert.equal(next.view.centerY,first.view.centerY);
+    assert.notDeepEqual(first.pixels,next.pixels,id);
+    for (const {pixels} of [first,next]) {
+      assert.ok(new Set(new Uint32Array(pixels.buffer)).size > 1,id);
+    }
+  }
 });
