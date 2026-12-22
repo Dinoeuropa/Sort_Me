@@ -79,7 +79,7 @@ export function planPlate(path, at, dest, speed, latency, still = false) {
     const views = Array.from({ length: 5 }, (_, i) => viewAt(path, at, i * span / 4));
     const last = views.at(-1);
     const view = still ? last : coverViews(views, dest.width / dest.height, 1.08);
-    const height = Math.ceil(dest.height * scaleRatio(view, last)) + (still ? 0 : 1);
+    const height = still ? Math.ceil(dest.height * 1.25) : Math.ceil(dest.height * scaleRatio(view, last)) + 1;
     const width = Math.ceil(dest.width * height / dest.height);
     if (height <= Math.ceil(dest.height * 5 / 3) && Math.max(width, height) <= 8192 &&
         width * height <= 4096 ** 2) {

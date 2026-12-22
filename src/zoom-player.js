@@ -1,4 +1,4 @@
-import { escapeSourceBlit, plateFrame, scaleLog, scaleRatio, ORBIT_STEP } from "./fractal-view.js";
+import { escapeSourceBlit, plateFrame, scaleLog, scaleRatio } from "./fractal-view.js";
 import { ZoomClock, History, distance, offset, planPlate, travel, viewAt, zoomCap } from "./zoom-runtime.js";
 import { ZoomPool } from "./zoom-pool.js";
 
@@ -126,7 +126,7 @@ export class ZoomPlayer {
     const plan = planPlate(this.path, at, dest, this.clock.speed, this.latency, still);
     const job = this.render(plan.view);
     const cap = Math.max(zoomCap(job.fractalId, this.base, scaleLog(this.home) - plan.logScale),
-      still ? this.current.cap + ORBIT_STEP : 0);
+      still ? this.current.cap : 0);
     const canvas = this.makeCanvas();
     canvas.width = plan.width;
     canvas.height = plan.height;

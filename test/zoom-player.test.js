@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { autoZoomPath, escapeSourceBlit, plateFrame, zoomEscape } from "../src/fractal-view.js";
 import { autoZoomTarget, presetById } from "../src/fractals.js";
-import { position, distance, rate, viewAt } from "../src/zoom-runtime.js";
+import { position, distance, rate, viewAt, zoomCap } from "../src/zoom-runtime.js";
 import { ZoomPlayer } from "../src/zoom-player.js";
 
 function harness(at = position(), start = presetById("mandelbrot", "classic"), id = "mandelbrot") {
@@ -238,8 +238,29 @@ test("future tiles never flash then disappear between completion and handoff", (
   only(830, next);
 });
 
-// A paused view maps one source pixel to one display pixel. Keep coordinate
-// tags instead of RGBA, and blend the feathered rows against the previous view.
+test("pause refines a 1.6× view spatially without stretching the iteration palette", () => {
+  const at = position(0n, Math.log2(1.6));
+  for (const previous of [48, 192]) {
+    const {player, work} = harness(at);
+    player.current.cap = previous;
+    player.pause(0);
+    const shown = player.frame(0, dest);
+    const {job, done} = work[0];
+    assert.equal(job.cap, Math.max(previous, zoomCap("mandelbrot", 48, Math.log2(1.6))));
+    assert.deepEqual(job.preset, shown);
+    assert.equal(job.height, 1350);
+    assert.equal(job.width, 2400);
+    done(100);
+    assert.deepEqual(player.frame(100, dest), shown);
+    assert.equal(player.history.frames.at(-1).density, 1.25);
+    player.resume(200);
+    player.frame(300, dest);
+    assert.ok(player.history.frames.at(-1).density > 1);
+  }
+});
+
+// Keep coordinate tags instead of RGBA, and blend the feathered rows
+// against the previous view using nearest-neighbor sampling.
 function pixelCanvas(width, height) {
   const pixels = new Float64Array(width * height);
   const ctx = {
@@ -248,12 +269,12 @@ function pixelCanvas(width, height) {
     drawImage(source, ...args) {
       const [sx, sy, sw, sh, dx, dy, dw, dh] = args.length === 2
         ? [0, 0, source.width, source.height, ...args, source.width, source.height]
-        : args.map(Math.round);
-      assert.equal(sw, dw);
-      assert.equal(sh, dh);
+        : args.map((n, i) => i < 4 ? n : Math.round(n));
       for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
         const i = (dy + y) * width + dx + x;
-        const value = source.pixels[(sy + y) * source.width + sx + x];
+        const row = Math.floor(sy + (y + .5) * sh / dh);
+        const col = Math.floor(sx + (x + .5) * sw / dw);
+        const value = source.pixels[row * source.width + col];
         pixels[i] += this.globalAlpha * (value - pixels[i]);
       }
     },
@@ -262,22 +283,22 @@ function pixelCanvas(width, height) {
 }
 
 test("out-of-order edge tiles reconstruct every coordinate and retain completed rows", () => {
-  const width = 53, height = 217;
+  const width = 52, height = 216;
   for (const flipY of [false, true]) {
     const {player, work, errors} = harness();
     player.path.start.flipY = player.current.view.flipY = flipY;
     player.current.canvas = pixelCanvas(width, height);
     player.canvas = pixelCanvas(width, height);
     player.ctx = player.canvas.getContext("2d");
-    player.makeCanvas = () => pixelCanvas(width, height);
+    player.makeCanvas = () => pixelCanvas(width * 1.25, height * 1.25);
     player.pause(0);
     const frame = ms => player.frame(ms, {width, height});
     frame(0);
     const {job, tile, done} = work[0];
     assert.equal(job.preset.flipY, flipY);
-    const code = (x, y) => 1 + x + width * (flipY ? height - 1 - y : y);
+    const code = (x, y) => 1 + x + job.width * (flipY ? job.height - 1 - y : y);
     function send(x, y) {
-      const w = Math.min(23, width - x), h = Math.min(100, height - y);
+      const w = Math.min(23, job.width - x), h = Math.min(100, job.height - y);
       const pixels = Array.from({length: w * h}, (_, i) => code(x + i % w, y + Math.floor(i / w)));
       tile({x, y, width: w, height: h}, {bitmap: {width: w, height: h, pixels, close() {}}});
     }
@@ -290,8 +311,8 @@ test("out-of-order edge tiles reconstruct every coordinate and retain completed 
     send(46, 0);
     frame(20);
     assert.equal(output[0], code(0, 0));
-    assert.ok(output[199 * width] > 0 && output[199 * width] < code(0, 199));
-    assert.equal(output[200 * width], 0);
+    assert.ok(output[159 * width] > 0 && output[159 * width] < code(0, 199));
+    assert.equal(output[160 * width], 0);
     send(46, 200);
     frame(30);
     assert.equal(output[0], code(0, 0));
@@ -300,7 +321,9 @@ test("out-of-order edge tiles reconstruct every coordinate and retain completed 
     done(40);
     frame(50);
     assert.deepEqual(errors, []);
-    assert.ok(output.every((value, i) => value === code(i % width, Math.floor(i / width))));
+    assert.ok(player.current.canvas.pixels.every((value, i) => value === code(i % job.width, Math.floor(i / job.width))));
+    const sample = n => Math.floor((n + .5) * 1.25);
+    assert.ok(output.every((value, i) => value === code(sample(i % width), sample(Math.floor(i / width)))));
   }
 });
 
