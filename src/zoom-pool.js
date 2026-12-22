@@ -28,6 +28,7 @@ export class ZoomPool {
   run(job, receive, done, fail) {
     const id = ++this.serial;
     const cursor = new TileCursor(job.width, job.height);
+    let deferred;
     if (job.cap > 16384 || job.preset.scaleExp != null) this.rows = 1;
     const abort = error => {
       if (id !== this.serial) return;
@@ -39,8 +40,21 @@ export class ZoomPool {
       const start = performance.now();
       const tiles = [];
       for (let i = 0; i < this.capacity.width; i++) {
-        const tile = cursor.next(this.rows, 4096);
+        const tile = deferred ?? cursor.next(this.rows, 4096);
         if (!tile) break;
+        try {
+          this.workers[i] ??= new Worker(
+            new URL("./zoom-tile-worker.js", import.meta.url), { type: "module" },
+          );
+        } catch (error) {
+          if (!i) throw error;
+          // The cursor has advanced. Keep this tile first in the next batch.
+          deferred = tile;
+          this.capacity.limit = this.capacity.width = i;
+          this.capacity.scores.splice(i);
+          break;
+        }
+        deferred = null;
         tiles.push(tile);
       }
       if (!tiles.length) return done(start);
@@ -48,9 +62,7 @@ export class ZoomPool {
       let area = 0;
       for (const [index, tile] of tiles.entries()) {
         area += tile.width * tile.height;
-        const worker = this.workers[index] ??= new Worker(
-          new URL("./zoom-tile-worker.js", import.meta.url), { type: "module" },
-        );
+        const worker = this.workers[index];
         worker.onerror = worker.onmessageerror = abort;
         worker.onmessage = ({data}) => {
           if (this.serial !== id || data.id !== id) {
