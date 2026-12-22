@@ -63,6 +63,7 @@ import {
   GPU_ITER_LIMIT,
   cancelGpuFrame,
   finishGpuFrame,
+  gpuAvailable,
   gpuDrawLimit,
   gpuFrameReady,
   paintGpuEscape,
@@ -358,7 +359,10 @@ function renderChrome() {
   zoomOutButton.disabled = !canZoom;
   zoomResetButton.disabled = !(state.finished && !state.running && state.home);
   autoZoomButton.hidden = !canAutoZoom();
-  autoZoomButton.disabled = !(state.finished && !state.running && canAutoZoom());
+  // Don't capture the low-resolution construction preview (or a reactive
+  // Julia preview) as the starting Mandelbrot image.
+  const preview = state.flightJob && !player && canvas.height < 1080;
+  autoZoomButton.disabled = !(state.finished && !state.running && canAutoZoom()) || Boolean(preview || usingReactiveFrame());
   autoZoomButton.setAttribute("aria-pressed", String(state.autoZoom));
   zoomTools.hidden = autoZoomButton.hidden || autoZoomButton.disabled;
   const action = player?.failed ? "Retry zoom" : state.autoZoom ? "Pause zoom" : player ? "Resume zoom" : "Autopilot";
@@ -1537,7 +1541,7 @@ function showStoredFrame(view, dest, warp) {
 }
 
 function paintGpuFrame(view, box, settle = false) {
-  if (!view || state.running || !box) {
+  if (!view || state.running || !box || !gpuAvailable()) {
     state.gpuPan = null;
     return false;
   }
@@ -2189,6 +2193,7 @@ canvas.addEventListener("pointerleave", () => {
   state.cursorParam = null;
   state.cursorDirty = false;
   scheduleEscape();
+  renderChrome();
 });
 canvas.addEventListener("dblclick", (event) => {
   if (!canExplore()) return;

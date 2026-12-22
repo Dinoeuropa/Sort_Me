@@ -16,6 +16,19 @@ import {
   packQuadraticBlocks,
 } from "../src/escape-gpu.js";
 
+test("the page avoids compiling and queueing a settled shader on software WebGL", async () => {
+  let compilations = 0;
+  const gl = {
+    getExtension: () => ({UNMASKED_RENDERER_WEBGL:1}),
+    getParameter: () => "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))",
+    createShader() { compilations++; },
+  };
+  const gpu = await import("../src/escape-gpu.js?software-context");
+  gpu.useGpuSurface({getContext: () => gl});
+  assert.equal(gpu.gpuAvailable(),false);
+  assert.equal(compilations,0);
+});
+
 function painted(cap, iteration, basin, floor, top) {
   return paintEscape("classic", [iteration], [basin], 1, 1, cap, 1, null, floor, top);
 }
