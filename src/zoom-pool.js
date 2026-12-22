@@ -29,7 +29,8 @@ export class ZoomPool {
     const id = ++this.serial;
     const cursor = new TileCursor(job.width, job.height);
     let deferred;
-    if (job.cap > 16384 || job.preset.scaleExp != null) this.rows = 1;
+    // Time a single band before committing to a larger deep batch.
+    if (job.cap > 2048 || job.preset.scaleExp != null) this.rows = 1;
     const abort = error => {
       if (id !== this.serial) return;
       this.cancel();

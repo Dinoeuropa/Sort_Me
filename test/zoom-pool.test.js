@@ -24,7 +24,8 @@ function workers(t, limit) {
     constructor() {
       if (++state.attempts > limit) throw new Error("worker refused");
     }
-    postMessage({id}) {
+    postMessage({id,tile}) {
+      state.last = tile;
       const deliver = this.onmessage;
       state.pending.push(bitmap => deliver({data: {id, bitmap, backend: "gpu"}}));
     }
@@ -76,6 +77,14 @@ test("failure to allocate even one worker is reported once", t => {
   const errors = [];
   new ZoomPool(3).run(job, assert.fail, assert.fail, error => errors.push(error.message));
   assert.deepEqual(errors, ["worker refused"]);
+});
+
+test("a cold deep request cannot inherit a hundred-row shallow tile", t => {
+  const state = workers(t,1);
+  const pool = new ZoomPool(2);
+  pool.run({...job,width:3000,height:1600,cap:10698},assert.fail,assert.fail,assert.fail);
+  assert.equal(state.last.height,1);
+  pool.cancel();
 });
 
 test("worker closes a rejected GPU transfer and recomputes the same tile as CPU pixels", async t => {
