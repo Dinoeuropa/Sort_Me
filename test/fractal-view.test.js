@@ -107,6 +107,12 @@ test("manual zoom holds a view the auto zoom left past the manual limit", () => 
   assert.ok(Math.abs(escapeMagnification(homeEscape, capped) - MANUAL_MAGNIFICATION) < 1e-3);
 });
 
+test("manual zoom and pan never treat an exponent-scaled view as an ordinary span", () => {
+  const deep = {...homeEscape, centerXLo: 1e-24, scale: 1.5, scaleExp: -33238};
+  assert.deepEqual(zoomEscape(deep, .5, 20, 40, 200, 100, homeEscape.scale), deep);
+  assert.deepEqual(panEscape(deep, 4, 5, 200, 100), deep);
+});
+
 test("dragging an escape window follows the pointer", () => {
   const next = panEscape(homeEscape, 20, 10, 200, 100);
   assert.ok(next.centerX < homeEscape.centerX);

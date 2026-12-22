@@ -77,12 +77,12 @@ const WINDOW_SPREAD = 0.25;
  * the palette it had before diving and fit it as it goes.
  */
 export function paletteWindow(samples, cap, weight = 1) {
-  const max = Math.max(1, cap | 0);
+  const max = Math.max(1, Math.trunc(cap) || 0);
   const whole = { floor: 0, top: max };
   if (!samples || samples.length === 0 || !(weight > 0)) return whole;
   const escaped = [];
   for (const value of samples) {
-    const iter = Math.max(0, value | 0);
+    const iter = Math.max(0, Math.trunc(value) || 0);
     if (iter < max) escaped.push(iter);
   }
   if (escaped.length < 3) return whole;
@@ -94,7 +94,8 @@ export function paletteWindow(samples, cap, weight = 1) {
   const bright = low > max * 0.25;
   const crowd = (WINDOW_SPREAD - spread) / (WINDOW_SPREAD / 2);
   const ease = Math.min(1, bright ? 1 : crowd) * Math.min(1, weight);
-  const pad = Math.max(1, (high - low) * 0.1, max * 0.002);
+  // A large iteration offset should not wash out a narrow band of escapes.
+  const pad = Math.max(1, (high - low) * 0.1, Math.min(256, max * 0.002));
   const fittedFloor = Math.max(0, low - pad);
   const gap = max - (high + pad);
   const span = Math.max(1, high - low, pad);

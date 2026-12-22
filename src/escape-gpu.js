@@ -674,8 +674,13 @@ function boot() {
       stencil: false,
       preserveDrawingBuffer: false,
       powerPreference: "high-performance",
+      failIfMajorPerformanceCaveat: true,
     });
-    if (!gl) {
+    // A queued software shader for the settled frame can block presentation
+    // well into Autopilot. Use the same CPU fallback as the zoom workers.
+    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+    const renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : "";
+    if (!gl || /swiftshader|llvmpipe|software rasterizer/i.test(renderer)) {
       failed = true;
       return null;
     }

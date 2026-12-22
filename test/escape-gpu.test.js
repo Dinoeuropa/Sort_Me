@@ -16,6 +16,19 @@ import {
   packQuadraticBlocks,
 } from "../src/escape-gpu.js";
 
+test("the page avoids compiling and queueing a settled shader on software WebGL", async () => {
+  let compilations = 0;
+  const gl = {
+    getExtension: () => ({UNMASKED_RENDERER_WEBGL:1}),
+    getParameter: () => "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))",
+    createShader() { compilations++; },
+  };
+  const gpu = await import("../src/escape-gpu.js?software-context");
+  gpu.useGpuSurface({getContext: () => gl});
+  assert.equal(gpu.gpuAvailable(),false);
+  assert.equal(compilations,0);
+});
+
 function painted(cap, iteration, basin, floor, top) {
   return paintEscape("classic", [iteration], [basin], 1, 1, cap, 1, null, floor, top);
 }
@@ -123,17 +136,17 @@ test("gpuDrawLimit is the smallest drawing-buffer guarantee, or null without Web
   assert.match(app, /settledRaster\([^;]*gpuDrawLimit\(\)/);
   assert.match(app, /zoomRaster\(/);
   assert.match(app, /const share = 1/);
-  assert.match(app, /zoomPlateSize\(/);
+  assert.match(app, /outputSize\(/);
   assert.match(app, /pauseRaster\(/);
   assert.match(app, /refineBandRows\(/);
   assert.match(app, /nextZoomBandRows\(/);
-  const stop = app.slice(app.indexOf("function stopAutoZoom"), app.indexOf("function freezeCursor"));
-  assert.match(stop, /beginDeeper\(/);
+  const stop = app.match(/function stopAutoZoom\([^]*?\n\}/)[0];
+  assert.match(stop, /player\.pause\(/);
   assert.doesNotMatch(stop, /scheduleEscape/);
-  const worker = readFileSync(new URL("../src/zoom-gpu-worker.js", import.meta.url), "utf8");
-  assert.match(worker, /type: "strip"/);
-  assert.match(worker, /message\.stream/);
-  assert.match(worker, /generation/);
+  const worker = readFileSync(new URL("../src/zoom-tile-worker.js", import.meta.url), "utf8");
+  assert.match(worker, /render\(data\.tile\)/);
+  assert.match(worker, /result\.bitmap/);
+  assert.match(worker, /id !== data\.id/);
   assert.doesNotMatch(app, /motionPace\(state\.zoomPace/);
   assert.doesNotMatch(app, /autoZoom \? 1 : motionScale/);
   assert.match(app, /paletteProbe\.step\(\)/);
@@ -142,9 +155,8 @@ test("gpuDrawLimit is the smallest drawing-buffer guarantee, or null without Web
   assert.match(app, /zoomFrameBlit\(/);
   assert.match(app, /gpuZoomPlan\(/);
   assert.match(app, /queueGpuEscape\(/);
-  assert.match(app, /advanceAutoZoom\(path, state\.autoOctave, autoZoomSteps\(gap\)\)/);
-  assert.match(app, /if \(next\.done && !state\.autoFade && state\.autoStart\) beginAutoFade\(\)/);
-  assert.match(app, /queueGpuZoom\(/);
+  assert.match(app, /player\.frame\(/);
+  assert.doesNotMatch(app, /beginAutoFade|path\.maxOctave/);
   assert.doesNotMatch(app, /overlayGpuZoom\(/);
   assert.doesNotMatch(app, /next\.done \? path\.maxOctave : next\.octave/);
   assert.doesNotMatch(app, /retargetAutoZoom\(/);

@@ -5,7 +5,7 @@ import test from "node:test";
 const sorting = fs.readFileSync(new URL("../sorting.html", import.meta.url), "utf8");
 const fractals = fs.readFileSync(new URL("../fractals.html", import.meta.url), "utf8");
 const fractalApp = fs.readFileSync(new URL("../src/fractal-app.js", import.meta.url), "utf8");
-const zoomWorker = fs.readFileSync(new URL("../src/zoom-gpu-worker.js", import.meta.url), "utf8");
+const zoomWorker = fs.readFileSync(new URL("../src/zoom-tile-worker.js", import.meta.url), "utf8");
 const blankShow = fs.readFileSync(new URL("../src/blank-show.js", import.meta.url), "utf8");
 const css = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 
@@ -65,17 +65,15 @@ test("the glide control is labeled Autopilot", () => {
   assert.match(fractalsJs, /Autopilot then dives/);
   assert.doesNotMatch(fractalsJs, /Deep zoom then dives/);
   const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  assert.match(readme, /Autopilot on those four/);
+  assert.match(readme, /\*\*Autopilot\*\* on Mandelbrot, Julia, Burning Ship or Newton/);
   assert.doesNotMatch(readme, /Deep zoom on those four/);
 });
 
-test("a gpu zoom job reads the palette window fitted in that function", () => {
-  const fn = fractalApp.slice(fractalApp.indexOf("function queueGpuZoom"), fractalApp.indexOf("function placeAutoPlate"));
-  const beforeTry = fn.slice(0, fn.indexOf("try {"));
-  const tryBlock = fn.slice(fn.indexOf("try {"), fn.indexOf("} catch"));
-  assert.match(beforeTry, /let fit = null/);
-  assert.doesNotMatch(tryBlock, /const fit/);
-  assert.match(fn, /color: Number\.isFinite\(fit\.top\)/);
+test("Autopilot leaves orbit and palette computation in the worker", () => {
+  assert.match(zoomWorker, /await tileRenderer/);
+  assert.doesNotMatch(fractalApp, /seahorseOrbit|kickZoomPalette|beginAutoFade/);
+  assert.match(fractals, /id="zoom-fullscreen"/);
+  assert.match(fractals, /id="zoom-playback"/);
 });
 
 test("play zoom and autopilot sit in the side panel, with one zoom speed", () => {
@@ -89,9 +87,9 @@ test("play zoom and autopilot sit in the side panel, with one zoom speed", () =>
   assert.doesNotMatch(controls, /Dive speed|dive-speed|id="zoom-rate"|Hue phase|Color scale|Palette drift/);
   assert.match(fractalApp, /zoomPace\(/);
   assert.match(fractalApp, /pinnedTarget/);
-  assert.match(fractalApp, /advanceAutoZoom\(path, state\.autoOctave, autoZoomSteps\(gap\)\)/);
+  assert.match(fractalApp, /s \/ doubling/);
   assert.match(fractalApp, /ZOOM_COLOR_EASE/);
-  assert.match(fractalApp, /colorWindowsClash/);
+  assert.match(fractalApp, /visibilitychange/);
   assert.match(css, /\.play-zoom/);
 });
 
@@ -177,24 +175,17 @@ test("a finished fractal can be dragged and zoomed", () => {
   assert.match(fractalApp, /incomingLevelFade/);
   assert.match(fractalApp, /SHARP_RASTER_EDGE|rasterSize\([^)]*true\)/);
   assert.match(fractalApp, /"burning"/);
-  assert.match(fractalApp, /advanceAutoZoom/);
+  assert.match(fractalApp, /new ZoomPlayer/);
   assert.doesNotMatch(fractalApp, /AUTO_OCTAVES_PER_FRAME/);
-  assert.match(fractalApp, /autoZoomView/);
-  assert.match(fractalApp, /advanceAutoZoom\(path, state\.autoOctave, autoZoomSteps\(gap\)\)/);
-  assert.match(fractalApp, /new Worker\(new URL\("\.\/zoom-gpu-worker\.js"/);
-  assert.match(fractalApp, /OffscreenCanvas/);
-  assert.match(zoomWorker, /setTimeout/);
-  assert.match(zoomWorker, /rows:\s*\{\s*from:\s*y/);
-  assert.match(zoomWorker, /transferToImageBitmap/);
+  assert.match(fractalApp, /player\.frame\(/);
+  assert.match(zoomWorker, /OffscreenCanvas/);
+  assert.match(zoomWorker, /postMessage/);
   assert.doesNotMatch(fractalApp, /autoZoomRamp/);
-  assert.match(fractalApp, /pickPlate/);
-  assert.match(fractalApp, /plateBudget/);
   assert.doesNotMatch(fractalApp, /autoPace/);
   assert.match(fractalApp, /renderEscape/);
   assert.doesNotMatch(fractals, /zoom-pattern/);
   assert.match(fractalApp, /if \(state\.autoZoom\) return fractal\.note;/);
   assert.match(css, /\.note \{[^}]*min-height: 2lh;/);
-  assert.match(fractalApp, /bitmap: true/);
   assert.doesNotMatch(fractalApp, /zoomPattern|detailTarget|steadyAim/);
 });
 
@@ -229,7 +220,7 @@ test("auto zoom is hidden for fractals that cannot glide and stays available whe
   assert.match(fractals, /id="auto-zoom"/);
   assert.match(fractalApp, /function canAutoZoom/);
   assert.match(fractalApp, /autoZoomButton\.hidden = !canAutoZoom\(\)/);
-  const start = fractalApp.slice(fractalApp.indexOf("function startAutoZoom"), fractalApp.indexOf("const AUTO_FADE_MS"));
+  const start = fractalApp.match(/function startAutoZoom\([^]*?\n\}/)[0];
   assert.match(start, /canAutoZoom\(\)/);
   assert.doesNotMatch(start, /isReactive\(\)/);
   const chrome = fractalApp.slice(fractalApp.indexOf("function renderChrome"), fractalApp.indexOf("function paceLabel"));
@@ -295,12 +286,12 @@ test("sound is an icon at the top left of the fractal frame", () => {
 
 test("auto zoom turns cursor reaction off without forgetting the preference", () => {
   const gate = fractalApp.slice(fractalApp.indexOf("function isReactive"), fractalApp.indexOf("function formatMag"));
-  assert.match(gate, /canAutoZoom\(id\) && state\.reactive && !state\.autoZoom/);
+  assert.match(gate, /canAutoZoom\(id\) && state\.reactive && !state\.autoZoom && !player/);
   const chrome = fractalApp.slice(fractalApp.indexOf("function renderChrome"), fractalApp.indexOf("function paceLabel"));
   assert.match(chrome, /modeBadge\.setAttribute\("aria-pressed", String\(reactive\)\)/);
   assert.match(chrome, /modeBadge\.textContent = reactive \? "reactive on" : "reactive off"/);
-  assert.match(chrome, /modeBadge\.disabled = state\.autoZoom/);
-  const start = fractalApp.slice(fractalApp.indexOf("function startAutoZoom"), fractalApp.indexOf("const AUTO_FADE_MS"));
+  assert.match(chrome, /modeBadge\.disabled = state\.autoZoom \|\| Boolean\(player\)/);
+  const start = fractalApp.match(/function startAutoZoom\([^]*?\n\}/)[0];
   assert.doesNotMatch(start, /state\.reactive = false/);
 });
 
@@ -309,21 +300,25 @@ test("a moving zoom reuses the snapshot and resamples it cheaply", () => {
   const shown = fractalApp.slice(fractalApp.indexOf("function showStoredFrame"), fractalApp.indexOf("function paintGpuFrame"));
   assert.match(shown, /imageSmoothingQuality = "low"/);
   assert.doesNotMatch(shown, /imageSmoothingQuality = "high"/);
-  const draw = fractalApp.slice(fractalApp.indexOf("function drawAutoFrame"), fractalApp.indexOf("function displayRaster"));
-  assert.match(draw, /imageSmoothingQuality = "low"/);
-  assert.doesNotMatch(draw, /imageSmoothingQuality = "high"/);
-  assert.match(zoomWorker, /nextZoomStrip\(/);
-  assert.match(zoomWorker, /band: slowest/);
-  assert.match(fractalApp, /pacedOrbitCap\(/);
-  assert.doesNotMatch(fractalApp, /zoomFrameSteps\(/);
-  assert.match(fractalApp, /state\.zoomShare = 1/);
-  assert.doesNotMatch(fractalApp, /zoomShareNext\(previous, pace, FRAME_PACE_MS\)/);
-  assert.match(zoomWorker, /ORBIT_SLICE/);
-  assert.match(zoomWorker, /seahorseOrbit\(/);
+  assert.match(fractalApp, /capturePlate\(/);
+  assert.match(fractalApp, /outputSize\(/);
 });
 
 test("reset during auto zoom refreshes the reactive badge", () => {
   const reset = fractalApp.slice(fractalApp.indexOf("function resetExplore"), fractalApp.indexOf("function redrawExplored"));
   assert.match(reset, /haltAutoZoom\(\);/);
   assert.match(reset, /renderChrome\(\);/);
+});
+
+test("the fullscreen exit stays reachable during cursor previews and pending draws", () => {
+  const controls = fractalApp.match(/function renderChrome\([^]*?\n\}/)[0];
+  assert.doesNotMatch(controls.match(/zoomTools.hidden = (.*);/)[1], /disabled|preview/);
+  assert.match(controls, /playbackButton.disabled = autoZoomButton.disabled/);
+});
+
+test("a click during the settled render queues playback instead of disabling it", () => {
+  const controls = fractalApp.match(/function renderChrome\([^]*?\n\}/)[0];
+  assert.doesNotMatch(controls.match(/autoZoomButton.disabled = (.*);/)[1], /preview|usingReactiveFrame/);
+  assert.match(fractalApp.match(/function scheduleEscape\([^]*?\n\}/)[0], /if \(state\.zoomQueued && !state\.flightJob\) startAutoZoom\(\)/);
+  assert.match(fractalApp.match(/function haltAutoZoom\([^]*?\n\}/)[0], /state\.zoomQueued = false/);
 });

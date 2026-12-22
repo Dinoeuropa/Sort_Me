@@ -1,8 +1,6 @@
 import katex from "../vendor/katex/katex.js";
 import {
   FRACTALS,
-  autoZoomFloor,
-  autoZoomFloorExp,
   autoZoomTarget,
   buildGeometry,
   constructionOrder,
@@ -18,20 +16,13 @@ import {
 } from "./fractals.js";
 import { framesFor, unitsPerFrame } from "./fractal-pace.js";
 import {
-  AUTO_ZOOM_STEP,
   COVER_SLACK,
-  PLATE_BLEND_MS,
-  PLATE_TARGET_MS,
-  advanceAutoZoom,
   autoZoomPath,
-  autoZoomSteps,
-  autoZoomView,
   boundsMagnification,
   coverViews,
   easeFactor,
   escapeSourceBlit,
   fitZoomOut,
-  deepenCap,
   escapeIterationCap,
   escapeMagnification,
   escapeWindow,
@@ -45,32 +36,19 @@ import {
   panPixels,
   panRepaint,
   DRAW_RASTER_EDGE,
-  PLATE_EDGE_MAX,
-  pacedOrbitCap,
-  ORBIT_SLICE,
-  ORBIT_STEP,
-  ZOOM_PLATE_MS,
-  pickPlate,
-  plateBudget,
   plateCovers,
   plateFrame,
-  plateMargin,
-  plateRasterEdge,
-  scaleLess,
   scaleLog,
-  scaleRatio,
   pointBudget,
   gpuDepthMode,
   gpuMotionShare,
   nextZoomBandRows,
   pauseRaster,
   refineBandRows,
-  zoomPlateSize,
   rasterSize,
   zoomRaster,
   settledRaster,
   recursionLevel,
-  colorWindowsClash,
   wheelZoomFactor,
   zoomPace,
   zoomBounds,
@@ -78,12 +56,14 @@ import {
   gpuZoomPlan,
   zoomFrameBlit,
 } from "./fractal-view.js";
-import { seahorseOrbit } from "./deep-float.js";
+import { ZoomPlayer } from "./zoom-player.js";
+import { outputSize, rate, zoomCap } from "./zoom-runtime.js";
 import { renderEscape } from "./escape-pool.js";
 import {
   GPU_ITER_LIMIT,
   cancelGpuFrame,
   finishGpuFrame,
+  gpuAvailable,
   gpuDrawLimit,
   gpuFrameReady,
   paintGpuEscape,
@@ -136,6 +116,10 @@ const zoomInButton = document.querySelector("#zoom-in");
 const zoomOutButton = document.querySelector("#zoom-out");
 const zoomResetButton = document.querySelector("#zoom-reset");
 const autoZoomButton = document.querySelector("#auto-zoom");
+const zoomTools = document.querySelector(".zoom-tools");
+const fullscreenButton = document.querySelector("#zoom-fullscreen");
+const playbackButton = document.querySelector("#zoom-playback");
+const fullscreenSpeed = document.querySelector("#fullscreen-speed");
 const paramEl = document.querySelector("#param");
 const modeBadge = document.querySelector("#mode-badge");
 const canvas = document.querySelector("#canvas");
@@ -153,6 +137,9 @@ const legend = [
 ];
 
 const ctx = canvas.getContext("2d");
+const frame = canvas.parentElement;
+let player = null;
+let zoomFrame = 0;
 const speaker = createSpeaker();
 const PAPER = "#100e0c";
 const KIND = { escape: "Escape", curve: "Curve", gasket: "Gasket", ifs: "Iterated" };
@@ -193,40 +180,21 @@ const state = {
   shownCap: 0,
   epoch: 0,
   shownJob: 0,
-  plateFlight: 0,
   flightJob: 0,
   flightView: null,
   autoZoom: false,
+  zoomQueued: false,
   reactive: true,
   pinnedTarget: null,
-  autoToken: 0,
   cursorParam: null,
   frozenParam: null,
   cursorRedraw: false,
-  autoPath: null,
-  autoOctave: 0,
-  autoStart: null,
-  autoFade: null,
-  autoPlates: [],
-  autoDeep: null,
-  plateEdge: 2560,
-  plateTook: 0,
   plate: null,
   gpu: false,
-  gpuHold: false,
   gpuKey: "",
   gpuShare: 1,
   gpuPan: null,
   reactiveView: null,
-  autoHold: false,
-  zoomJob: null,
-  zoomShare: 1,
-  orbitReady: 0,
-  zoomTook: 32,
-  zoomExpect: ZOOM_PLATE_MS,
-  zoomSerial: 0,
-  zoomMisses: 0,
-  zoomGpuOk: true,
   cursorDirty: false,
 };
 
@@ -387,22 +355,27 @@ function renderChrome() {
   else if (state.finished) statusEl.textContent = "Drawn";
   else statusEl.textContent = "Ready";
   const reactive = isReactive();
-  const canZoom = state.finished && !state.running && !state.autoZoom;
+  const canZoom = Boolean(canExplore());
   zoomInButton.disabled = !canZoom;
   zoomOutButton.disabled = !canZoom;
   zoomResetButton.disabled = !(state.finished && !state.running && state.home);
   autoZoomButton.hidden = !canAutoZoom();
   autoZoomButton.disabled = !(state.finished && !state.running && canAutoZoom());
   autoZoomButton.setAttribute("aria-pressed", String(state.autoZoom));
+  playbackButton.disabled = autoZoomButton.disabled;
+  zoomTools.hidden = autoZoomButton.hidden || !state.finished || state.running;
+  const action = state.zoomQueued ? "Cancel zoom" : player?.failed ? "Retry zoom"
+    : state.autoZoom ? "Pause zoom" : player ? "Resume zoom" : "Autopilot";
+  playbackButton.textContent = autoZoomButton.textContent = action;
   zoomSpeedOut.textContent = zoomSpeedLabel(zoomSpeedInput.value);
   const pinned = Boolean(state.pinnedTarget);
-  pinButton.disabled = !canAutoZoom();
+  pinButton.disabled = !canAutoZoom() || state.autoZoom || (Boolean(player) && !canZoom);
   pinButton.setAttribute("aria-pressed", String(pinned));
   pinButton.textContent = pinned ? "Pinned" : "Pin";
   modeBadge.hidden = !(canAutoZoom() && state.finished && !state.running);
   modeBadge.setAttribute("aria-pressed", String(reactive));
   modeBadge.textContent = reactive ? "reactive on" : "reactive off";
-  modeBadge.disabled = state.autoZoom;
+  modeBadge.disabled = state.autoZoom || Boolean(player);
   canvas.classList.toggle("exploring", canZoom && !reactive);
   canvas.classList.toggle("reactive", state.finished && !state.running && reactive);
   const box = viewBox();
@@ -455,7 +428,6 @@ function resetProgress() {
   state.reactiveView = null;
   state.plate = null;
   state.gpu = false;
-  state.gpuHold = false;
   state.gpuKey = "";
   state.gpuPan = null;
   dropGpuWarp();
@@ -799,7 +771,6 @@ function finish() {
   if (currentFractal().kind === "escape" && state.raster && state.iterations && state.nextRow >= state.raster.height) {
     rememberCurrentPlate();
     scheduleEscape();
-    zoomGpuWorker();
   }
   if (first && !state.sweepPlayed) {
     state.sweepPlayed = true;
@@ -912,6 +883,7 @@ function exploredLevel() {
   const base = state.baseDepth || depthValue();
   if (fractal.kind === "escape") {
     const log = state.home && state.view ? scaleLog(state.home) - scaleLog(state.view) : Number.NaN;
+    if (player && Number.isFinite(log)) return zoomCap(state.fractalId, base, log);
     return escapeIterationCap(state.fractalId, base, magnification, log);
   }
   if (fractal.kind === "ifs") return pointBudget(base, magnification, 80000);
@@ -922,6 +894,7 @@ function exploredLevel() {
 /** The note never changes during auto zoom, so the frame above it keeps its size while the view moves. */
 function zoomNote(fractal) {
   if (state.autoZoom) return fractal.note;
+  if (player && !canExplore()) return "Manual navigation is unavailable at this depth. Resume zoom or Reset.";
   if (!state.finished || !state.home || !state.view) return fractal.note;
   const magnification = currentMagnification();
   if (magnification < 1.05 && magnification > 0.95) return fractal.note;
@@ -936,7 +909,12 @@ function canvasIsBlank() {
 }
 
 function canExplore() {
-  return state.finished && !state.running && state.home && state.view && !state.autoZoom;
+  if (!state.finished || state.running || !state.home || !state.view || state.autoZoom) return false;
+  // A manual change disposes the player and switches to the legacy renderer.
+  // Keep worker-only views and the specialized deep reference with the player.
+  return !player || (!Number.isInteger(state.view.scaleExp)
+    && scaleLog(state.view) >= (state.pinnedTarget ? -48 : -92)
+    && gpuDepthMode(state.view, canvas.height) !== "deep");
 }
 
 function canAutoZoom(id = state.fractalId) {
@@ -944,14 +922,11 @@ function canAutoZoom(id = state.fractalId) {
 }
 
 function isReactive(id = state.fractalId) {
-  return canAutoZoom(id) && state.reactive && !state.autoZoom;
+  return canAutoZoom(id) && state.reactive && !state.autoZoom && !player && !state.zoomQueued;
 }
 
 function zoomSpeedLabel(speed) {
-  const percent = (AUTO_ZOOM_STEP ** zoomPace(speed) - 1) * 100;
-  if (percent >= 10) return `${Math.round(percent)}%`;
-  const text = percent.toFixed(1);
-  return `${text}%`;
+  return `${(1 / rate(speed)).toFixed(2)} s / doubling`;
 }
 
 /** The point Autopilot plays toward. On the Mandelbrot set that is the value under the cursor. */
@@ -998,10 +973,13 @@ function formatComplex(x, y) {
 }
 
 function autoZoomBadge() {
-  return `Autopilot ${formatMag(currentMagnification())} · ${exploredLevel().toLocaleString()} iterations`;
+  const stats = player?.history.frames.at(-1);
+  const quality = stats?.density < 1 ? " · reduced detail" : "";
+  return `Autopilot ${formatMag(currentMagnification())} · ${state.shownCap.toLocaleString()} iterations${quality}`;
 }
 
 function formatParam() {
+  if (player?.failed) return "Zoom resource limit · Retry zoom";
   if (state.autoZoom) return autoZoomBadge();
   if (!state.cursorParam) return "";
   if (state.fractalId === "newton") return `p = ${formatComplex(state.cursorParam.px, state.cursorParam.py)}`;
@@ -1055,6 +1033,7 @@ function zoomInsidePlate(view, factor, px, py, box, homeScale) {
 
 function shiftPicture(px, py, factor, dx, dy, soon = false) {
   if (!canExplore()) return;
+  if (player) haltAutoZoom();
   const box = viewBox();
   const fractal = currentFractal();
   if (fractal.kind === "escape") {
@@ -1414,7 +1393,6 @@ const gpuClock = { cost: Number.NaN };
 const refine = { raf: 0, key: "" };
 const paletteFit = { key: "", window: null, scene: "", shown: null };
 let paletteProbe = null;
-let paletteTicket = 0;
 let gpuPanScratch = null;
 
 function cancelRefine() {
@@ -1482,38 +1460,6 @@ function gpuPaletteWindow(job, width, height, cap, moving) {
     paletteFit.shown = easeWindow(paletteFit.shown, paletteFit.window, ZOOM_COLOR_EASE);
   }
   return paletteFit.shown;
-}
-
-/** Colors for a picture that is about to be drawn. The fit already in hand is what this frame uses. */
-function zoomPalette(cap) {
-  return paletteFit.shown || { floor: 0, top: cap };
-}
-
-/**
- * Fit the next picture's colors off the frame that moves the view.
- * The seahorse path is extended ORBIT_SLICE iterations a turn, then the color samples run.
- */
-function kickZoomPalette(job, width, height, cap, depth) {
-  const ticket = ++paletteTicket;
-  const goal = Math.max(1, cap | 0);
-  let built = 0;
-  const turn = () => {
-    if (ticket !== paletteTicket || !state.autoZoom) return;
-    if (depth === "deep" && built < goal) {
-      const ref = seahorseOrbit(Math.min(goal, built + ORBIT_SLICE));
-      const reached = Math.max(0, (ref.count || 1) - 1);
-      built = reached > built ? reached : goal;
-      setTimeout(turn, 0);
-      return;
-    }
-    const probe = openPaletteProbe(job.fractalId, job.preset, width, height, goal, 4);
-    if (!probe) return;
-    let fitted = null;
-    while (!(fitted = probe.step())) { /* sixteen samples, once the path exists */ }
-    if (!paletteFit.shown) paletteFit.shown = { floor: 0, top: goal };
-    paletteFit.window = fitted;
-  };
-  setTimeout(turn, 0);
 }
 
 /**
@@ -1601,7 +1547,7 @@ function showStoredFrame(view, dest, warp) {
 }
 
 function paintGpuFrame(view, box, settle = false) {
-  if (!view || state.running || !box) {
+  if (!view || state.running || !box || !gpuAvailable()) {
     state.gpuPan = null;
     return false;
   }
@@ -1650,12 +1596,11 @@ function paintGpuFrame(view, box, settle = false) {
     state.gpuShare = 0;
     state.gpuPan = null;
     state.gpu = true;
-    state.gpuHold = true;
     state.plate = null;
     state.iterations = null;
     state.basins = null;
     state.raster = null;
-    state.samples = dest.width * dest.height;
+    state.samples = 0;
     state.shownCap = cap;
     state.finished = true;
     state.exploring = false;
@@ -1786,7 +1731,6 @@ function paintGpuFrame(view, box, settle = false) {
   }
   if (settle && state.gpuShare < 1) sharpenGpuFrame(key, dest, shared);
   state.gpu = true;
-  state.gpuHold = true;
   state.plate = null;
   state.iterations = null;
   state.basins = null;
@@ -1855,34 +1799,29 @@ function paintGpuPan(view, dest, shared) {
  */
 function sharpenGpuFrame(key, dest, shared) {
   refine.key = key;
+  const fallback = () => scheduleEscape(false, true);
   let y = 0;
   let rows = Math.min(dest.height, nextZoomBandRows(dest.height, shared.cap));
   let known = false;
   const band = () => {
     refine.raf = 0;
     if (refine.key !== key || state.gpuKey !== key || state.running || state.autoZoom) return;
-    if (canvas.width !== dest.width || canvas.height !== dest.height) {
-      refine.key = "";
-      return;
-    }
+    if (canvas.width !== dest.width || canvas.height !== dest.height) return fallback();
     const remaining = dest.height - y;
     if (known) rows = refineBandRows(dest.width, remaining, shared.cap, gpuClock.cost, BAND_BUDGET_MS);
     const span = Math.max(1, Math.min(remaining, rows));
     const to = y + span;
-    let sheet = null;
     const started = performance.now();
     try {
-      sheet = paintGpuEscape({ ...shared, width: dest.width, height: dest.height, rows: { from: y, to } });
+      const sheet = paintGpuEscape({ ...shared, width: dest.width, height: dest.height, rows: { from: y, to } });
+      const gl = sheet?.getContext("webgl2");
+      if (!gl || gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error("GPU band failed");
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.drawImage(sheet, 0, 0, dest.width, to - y, 0, y, dest.width, to - y);
     } catch {
-      sheet = null;
+      return fallback();
     }
-    if (!sheet) {
-      refine.key = "";
-      return;
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.drawImage(sheet, 0, 0, dest.width, to - y, 0, y, dest.width, to - y);
     const elapsed = performance.now() - started;
     if (elapsed > 0 && shared.cap > 0) {
       const sample = (elapsed * 1e6) / (span * dest.width * shared.cap);
@@ -1892,12 +1831,15 @@ function sharpenGpuFrame(key, dest, shared) {
       }
     }
     y = to;
+    state.samples = dest.width * y;
     if (y < dest.height) {
       refine.raf = requestAnimationFrame(band);
       return;
     }
     state.gpuShare = 1;
     refine.key = "";
+    if (state.zoomQueued) startAutoZoom();
+    else renderChrome();
   };
   refine.raf = requestAnimationFrame(band);
 }
@@ -1906,15 +1848,17 @@ function sharpenGpuFrame(key, dest, shared) {
  * A quick plate is the moving raster and marks itself a draft, so the sharp picture follows once it
  * is on screen. Stopping a deep dive paints the screen in bands instead of one supersampled sheet.
  */
-function scheduleEscape(quick = false) {
-  if (state.autoZoom) return;
-  if (state.deepen) {
-    state.deepen = null;
-    state.zoomSerial += 1;
-  }
+function scheduleEscape(quick = false, forceWorker = false) {
+  if (state.autoZoom || (player && !canExplore())) return;
+  if (player) haltAutoZoom();
   const targetView = pictureView() || state.view;
   if (!targetView) return;
-  if (paintGpuFrame(targetView, viewBox(), true)) return;
+  if (!forceWorker && paintGpuFrame(targetView, viewBox(), true)) {
+    if (state.zoomQueued && !refine.key) startAutoZoom();
+    return;
+  }
+  cancelRefine();
+  state.gpuKey = "";
   const epoch = state.epoch;
   const fractalAt = state.fractalId;
   state.exploreToken += 1;
@@ -1961,8 +1905,14 @@ function scheduleEscape(quick = false) {
     if (state.plate) state.plate.draft = adopted && longEdge > 0;
     state.cursorDirty = false;
     requestDetail(glide.factor === 1 && glide.panX === 0 && glide.panY === 0);
+    if (state.zoomQueued && !state.flightJob) startAutoZoom();
   }).catch(() => {
     state.exploring = false;
+    if (state.epoch === epoch && state.zoomQueued && !state.flightJob) {
+      state.zoomQueued = false;
+      error.textContent = "Could not prepare the starting image. Retry Autopilot.";
+      renderChrome();
+    }
   });
 }
 
@@ -2017,7 +1967,6 @@ function applyEscapeResult(result) {
   plate.height = height;
   plate.getContext("2d").putImageData(new ImageData(pixels, width, height), 0, 0);
   state.gpu = false;
-  state.gpuHold = false;
   state.gpuPan = null;
   dropGpuWarp();
   state.plate = { canvas: plate, ...finished };
@@ -2034,169 +1983,6 @@ function applyEscapeResult(result) {
   return true;
 }
 
-/** Rows per strip when pixels are copied in on the main thread, about a megabyte at a time. */
-const STRIP_BYTES = 1 << 20;
-
-/**
- * Finished pixels become a canvas in short strips, one task each, when a worker could not make a bitmap.
- */
-function installPixels(pixels, width, height, done) {
-  const snap = document.createElement("canvas");
-  snap.width = width;
-  snap.height = height;
-  const context = snap.getContext("2d");
-  const strip = Math.max(1, Math.floor(STRIP_BYTES / (width * 4)));
-  let y = 0;
-  const step = () => {
-    const rows = Math.min(strip, height - y);
-    const start = y * width * 4;
-    const slice = new Uint8ClampedArray(pixels.subarray(start, start + rows * width * 4));
-    context.putImageData(new ImageData(slice, width, rows), 0, y);
-    y += rows;
-    if (y < height) setTimeout(step, 0);
-    else done(snap);
-  };
-  setTimeout(step, 0);
-}
-
-/** The cap this plate may build. A jump past one orbit step is finished on the plates that follow. */
-function paceZoomCap(wanted) {
-  const cap = pacedOrbitCap(wanted, state.orbitReady || 0);
-  state.orbitReady = cap;
-  return cap;
-}
-
-function haltAutoZoom() {
-  state.autoZoom = false;
-  state.autoHold = false;
-  state.autoPath = null;
-  state.autoStart = null;
-  state.autoFade = null;
-  state.autoPlates = [];
-  state.autoDeep = null;
-  state.autoToken += 1;
-  state.plateFlight = 0;
-  state.frozenParam = null;
-  state.zoomJob = null;
-  state.zoomShare = 1;
-  state.orbitReady = 0;
-  state.zoomTook = 32;
-  state.zoomExpect = ZOOM_PLATE_MS;
-  paletteTicket += 1;
-  paletteFit.key = "";
-  paletteFit.window = null;
-  paletteFit.scene = "";
-  paletteFit.shown = null;
-  state.zoomSerial += 1;
-  state.zoomMisses = 0;
-  state.zoomGpuOk = true;
-}
-
-function stopAutoZoom() {
-  const was = state.autoZoom;
-  const shown = state.shownCap;
-  const color = paletteFit.shown
-    ? { floor: paletteFit.shown.floor | 0, top: paletteFit.shown.top | 0 }
-    : null;
-  haltAutoZoom();
-  if (was && state.finished && state.home && state.view) beginDeeper(shown, color);
-  renderChrome();
-}
-
-/**
- * Keep the high-definition frame already on screen and keep iterating those same pixels.
- * The first finished strip is drawn at once, so pausing does not start a separate picture.
- */
-function beginDeeper(shown, color) {
-  const view = pictureView() || state.view;
-  if (!view || !state.home) return;
-  const box = viewBox();
-  const screen = displayRaster(box);
-  const full = escapeIterationCap(
-    state.fractalId,
-    state.baseDepth || depthValue(),
-    scaleRatio(state.home, view),
-    scaleLog(state.home) - scaleLog(view),
-  );
-  state.deepen = {
-    id: 0,
-    view: { ...view },
-    color,
-    goal: Math.max(full, (shown | 0) + ORBIT_STEP),
-    cap: shown | 0,
-    width: screen.width,
-    height: screen.height,
-  };
-  requestDeeper();
-}
-
-function requestDeeper() {
-  const job = state.deepen;
-  if (!job || state.autoZoom) return;
-  const next = deepenCap(job.cap, job.goal);
-  if (!(next > job.cap)) {
-    state.deepen = null;
-    return;
-  }
-  const worker = zoomGpuWorker();
-  if (!worker) {
-    state.deepen = null;
-    return;
-  }
-  const depth = gpuDepthMode(job.view, job.height);
-  if (!depth || (depth !== "deep" && next > GPU_ITER_LIMIT)) {
-    state.deepen = null;
-    return;
-  }
-  const render = renderJob(job.view);
-  const fit = job.color;
-  const id = ++state.zoomSerial;
-  job.id = id;
-  job.cap = next;
-  try {
-    worker.postMessage({
-      type: "render",
-      id,
-      stream: true,
-      paint: {
-        fractalId: render.fractalId,
-        preset: render.preset,
-        width: job.width,
-        height: job.height,
-        cap: next,
-        paletteId: state.paletteId,
-        depth,
-        floor: fit ? fit.floor : 0,
-        top: fit ? fit.top : next,
-      },
-    });
-  } catch {
-    state.deepen = null;
-  }
-}
-
-function paintDeeperStrip(message) {
-  const job = state.deepen;
-  if (!job || message.id !== job.id || !message.bitmap) {
-    message?.bitmap?.close?.();
-    return;
-  }
-  if (canvas.width !== job.width || canvas.height !== job.height) {
-    canvas.width = job.width;
-    canvas.height = job.height;
-  }
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalAlpha = 1;
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(message.bitmap, message.x | 0, message.y | 0);
-  message.bitmap.close?.();
-  state.samples = job.width * job.height;
-  state.shownCap = job.cap;
-  state.finished = true;
-  state.gpu = true;
-  state.gpuHold = true;
-}
-
 function freezeCursor() {
   if (!state.cursorParam) return null;
   if (state.fractalId === "julia" || state.fractalId === "burning") {
@@ -2204,6 +1990,94 @@ function freezeCursor() {
   }
   if (state.fractalId === "newton") return { px: state.cursorParam.px, py: state.cursorParam.py };
   return null;
+}
+
+function haltAutoZoom() {
+  cancelAnimationFrame(zoomFrame);
+  player?.dispose();
+  player = null;
+  state.zoomQueued = false;
+  state.autoZoom = false;
+  state.frozenParam = null;
+}
+
+function stopAutoZoom() {
+  player.pause(performance.now());
+  state.autoZoom = false;
+  renderChrome();
+  wakeZoom();
+}
+
+function wakeZoom() {
+  cancelAnimationFrame(zoomFrame);
+  if (!player || player.failed || document.hidden) return;
+  zoomFrame = requestAnimationFrame(() => {
+    state.view = player.frame(performance.now(), outputSize(viewBox()));
+    if (player.failed) return;
+    state.shownCap = player.current.cap;
+    state.samples = player.current.canvas.width * player.current.canvas.height;
+    if (state.autoZoom) renderAutoChrome();
+    if (state.autoZoom || !player.refined || player.future.length) wakeZoom();
+    else renderChrome();
+  });
+}
+
+function startAutoZoom() {
+  if (!state.finished || state.running || !state.home || !state.view || !canAutoZoom()) return;
+  error.textContent = "";
+  if (player) {
+    state.autoZoom = true;
+    player.resume(performance.now());
+  } else {
+    cancelGlide();
+    // Keep a fast click while the construction preview or a reactive
+    // Julia image is being replaced. Start the clock with the actual view.
+    if (usingReactiveFrame()) {
+      state.cursorParam = null;
+      scheduleEscape();
+    }
+    if (state.flightJob || refine.key) {
+      state.zoomQueued = true;
+      renderChrome();
+      return;
+    }
+    state.zoomQueued = false;
+    cancelRefine();
+    state.epoch++;
+    state.exploreToken++;
+    state.frozenParam = freezeCursor();
+    state.cursorParam = null;
+    state.cursorDirty = state.cursorRedraw = false;
+    state.autoZoom = true;
+    const job = renderJob(state.view);
+    const target = state.pinnedTarget ?? autoZoomTarget(job.fractalId, job.preset);
+    const path = autoZoomPath(state.view, { xLo: 0, yLo: 0, ...target });
+    const initial = capturePlate(state.view);
+    initial.cap = state.shownCap || depthValue();
+    dropGpuWarp();
+    state.plate = null;
+    state.gpuKey = "";
+    state.exploring = false;
+    player = new ZoomPlayer({
+      path, canvas, initial, home: state.home, base: state.baseDepth || depthValue(),
+      speed: zoomSpeedInput.value, now: performance.now(),
+      render: view => ({
+        fractalId: job.fractalId,
+        preset: { ...job.preset, ...view, pinned: Boolean(state.pinnedTarget) },
+        paletteId: state.paletteId,
+      }),
+      fail: reason => {
+        state.autoZoom = false;
+        error.textContent = `Zoom stopped: ${reason.message || "worker unavailable"}. Retry at this depth.`;
+        renderChrome();
+      },
+    });
+    canvas.zoomStats = player.history;
+  }
+  // A queued opening can finish after visibilitychange ran without a player.
+  if (document.hidden) player.clock.paused = true;
+  renderChrome();
+  wakeZoom();
 }
 
 /** The picture on screen becomes the first plate, so the glide starts from exactly what is shown. */
@@ -2216,200 +2090,8 @@ function capturePlate(view) {
   return {
     canvas: snap,
     view: { ...view, width: snap.width, height: snap.height },
-    born: -Infinity,
   };
 }
-
-function startAutoZoom() {
-  if (!state.finished || state.running || !state.home || !state.view || !canAutoZoom()) return;
-  state.deepen = null;
-  const hoveringMandelbrot = state.fractalId === "mandelbrot" && state.cursorParam;
-  cancelGlide();
-  state.frozenParam = freezeCursor();
-  state.cursorParam = null;
-  state.cursorDirty = false;
-  state.cursorRedraw = false;
-  state.plateFlight = 0;
-  const drawn = Boolean(hoveringMandelbrot) && paintGpuFrame(state.view, viewBox());
-  state.autoHold = Boolean(hoveringMandelbrot) && !drawn;
-  const first = state.autoHold ? null : capturePlate(state.view);
-  state.autoPlates = first ? [first] : [];
-  state.autoStart = first;
-  state.autoDeep = null;
-  state.autoZoom = true;
-  const job = renderJob(state.view);
-  const pinned = Boolean(state.pinnedTarget);
-  state.autoPath = autoZoomPath(
-    state.view,
-    pinned ? { ...state.pinnedTarget } : autoZoomTarget(job.fractalId, job.preset),
-    pinned && job.fractalId === "mandelbrot" ? 1e-12 : autoZoomFloor(job.fractalId, job.preset),
-    pinned ? null : autoZoomFloorExp(job.fractalId),
-  );
-  state.autoOctave = 0;
-  state.autoFade = null;
-  state.plateEdge = Math.min(PLATE_EDGE_MAX, plateRasterEdge(escapeIterationCap(state.fractalId, state.baseDepth || depthValue(), 1)));
-  state.plateTook = 0;
-  state.exploring = false;
-  state.zoomStamp = performance.now();
-  const token = ++state.autoToken;
-  state.exploreToken += 1;
-  const tick = () => {
-    if (!state.autoZoom || token !== state.autoToken) return;
-    stepAutoZoom(token);
-    requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-  renderChrome();
-}
-
-const AUTO_FADE_MS = 1400;
-
-let plateSerial = 1;
-
-/**
- * One frame of deep zoom. At 60Hz and below the magnification advances by one half-percent step;
- * faster displays take a proportional fraction. A delayed frame never takes more than one step,
- * so dropped time slows the dive instead of appearing as a visible catch-up jump.
- * The picture already on screen is what moves. A new frame is only copied in once the GPU
- * has finished it. Passing the deepest point fades back to the opening picture.
- */
-function stepAutoZoom(token) {
-  const now = performance.now();
-  const gap = Math.max(0, now - (state.zoomStamp || now));
-  if (gap > 0 && gap < 250) state.zoomFrameMs = gap;
-  state.zoomStamp = now;
-  const path = state.autoPath;
-  if (path && !state.autoHold && state.autoPlates.length) {
-    if (paletteFit.window) paletteFit.shown = easeWindow(paletteFit.shown, paletteFit.window, ZOOM_COLOR_EASE);
-    const next = advanceAutoZoom(path, state.autoOctave, autoZoomSteps(gap));
-    const pace = zoomPace(zoomSpeedInput.value);
-    const octave = state.autoOctave + (next.octave - state.autoOctave) * pace;
-    state.autoOctave = octave;
-    if (pace !== 1) next.done = octave >= path.maxOctave;
-    if (next.done && !state.autoFade && state.autoStart) beginAutoFade();
-    if (state.autoFade) {
-      state.autoFade.t = Math.min(1, state.autoFade.t + 16.7 / AUTO_FADE_MS);
-      if (state.autoFade.t >= 1) {
-        state.autoFade = null;
-        state.autoDeep = null;
-      }
-    }
-    state.zoomStamp = now;
-    state.view = autoZoomView(state.autoPath, state.autoOctave);
-  }
-  const box = viewBox();
-  ensureAutoPlate(token, box);
-  if (!state.autoHold && state.autoPlates.length) drawAutoFrame(box, now);
-  renderAutoChrome();
-}
-
-function beginAutoFade() {
-  const path = state.autoPath;
-  state.autoDeep = state.autoPlates;
-  state.autoPlates = [state.autoStart];
-  state.autoOctave -= path.maxOctave;
-  state.autoFade = { t: 0 };
-}
-
-/** Octaves the view is expected to travel before the plate now being requested is ready. */
-function plateLookahead() {
-  const path = state.autoPath;
-  if (!path) return 0;
-  const plateMs = state.zoomExpect || state.zoomTook || ZOOM_PLATE_MS;
-  const seconds = Math.max(0.05, Math.min(1.2, plateMs / 1000));
-  const frameMs = Math.min(50, Math.max(8, state.zoomFrameMs || 16.7));
-  const frames = Math.max(1, (seconds * 1000) / frameMs);
-  const next = advanceAutoZoom(path, state.autoOctave, frames);
-  return Math.min(2, Math.max(0.05, next.octave - (Number(state.autoOctave) || 0)));
-}
-
-function ensureAutoPlate(token, box) {
-  if (state.plateFlight || !state.autoPath) return;
-  const screenHeight = motionRaster(box).height;
-  const aheadView = autoZoomView(state.autoPath, state.autoOctave + 0.4);
-  if (state.zoomGpuOk !== false && gpuDepthMode(state.view, screenHeight) && gpuDepthMode(aheadView, screenHeight)) return;
-  const aspect = box.width / Math.max(1, box.height);
-  const path = state.autoPath;
-  const from = state.autoOctave;
-  const to = from + plateLookahead();
-  const samples = [];
-  for (let i = 0; i <= 4; i += 1) samples.push(autoZoomView(path, from + ((to - from) * i) / 4));
-  const cover = coverViews(samples, aspect, plateMargin(from));
-  const deepest = samples[samples.length - 1];
-  const cap = paceZoomCap(escapeIterationCap(
-    state.fractalId,
-    state.baseDepth || depthValue(),
-    scaleRatio(state.home || deepest, deepest),
-    scaleLog(state.home || deepest) - scaleLog(deepest),
-  ));
-  const edge = Math.min(state.plateEdge || plateRasterEdge(cap), PLATE_EDGE_MAX);
-  const fit = zoomPalette(cap);
-  const raster = rasterSize(box.width, box.height, box.dpr, true, edge);
-  const view = { ...cover, flipY: Boolean(path.start.flipY) };
-  const job = renderJob(view);
-  const flightId = plateSerial++;
-  const epoch = state.epoch;
-  const fractalAt = state.fractalId;
-  const requested = performance.now();
-  state.plateFlight = flightId;
-  renderEscape({
-    fractalId: job.fractalId,
-    preset: job.preset,
-    width: raster.width,
-    height: raster.height,
-    cap,
-    paletteId: state.paletteId,
-    floor: Number.isFinite(fit.top) ? fit.floor : null,
-    top: Number.isFinite(fit.top) ? fit.top : null,
-    view,
-    bitmap: true,
-  }).then((result) => {
-    if (state.plateFlight === flightId) state.plateFlight = 0;
-    if (!result || result.dropped) return;
-    if (!state.autoZoom || token !== state.autoToken || state.epoch !== epoch) return;
-    if (state.fractalId !== fractalAt) return;
-    state.plateTook = performance.now() - requested;
-    state.plateEdge = plateBudget(edge, state.plateTook, PLATE_EDGE_MAX);
-    adoptAutoPlate(result, token);
-    if (state.autoZoom && token === state.autoToken) {
-      ensureAutoPlate(token, viewBox());
-    }
-  }).catch(() => {
-    if (state.plateFlight === flightId) state.plateFlight = 0;
-  });
-}
-
-const AUTO_PLATES_KEPT = 4;
-
-function adoptAutoPlate(result, token) {
-  if (!state.autoZoom || token !== state.autoToken || !result.view) return;
-  const place = (snap) => {
-    if (!state.autoZoom || token !== state.autoToken || result.jobId < state.shownJob) return;
-    const box = viewBox();
-    const aspect = box.width / Math.max(1, box.height);
-    const finished = plateFrame(result.view, result.width, result.height);
-    if (!plateCovers(finished, state.view, aspect, COVER_SLACK)) return;
-    state.shownJob = result.jobId;
-    const plate = { canvas: snap, view: finished, born: performance.now(), color: result.color || null };
-    const plates = state.autoPlates.filter((item) => scaleLess(finished, item.view));
-    plates.push(plate);
-    while (plates.length > AUTO_PLATES_KEPT) {
-      const index = plates[0] === state.autoStart ? 1 : 0;
-      plates.splice(index, 1);
-    }
-    state.autoPlates = plates;
-    if (!state.autoStart) state.autoStart = plate;
-    state.autoHold = false;
-    state.samples = result.width * result.height;
-    state.shownCap = result.cap;
-    state.finished = true;
-    state.exploring = false;
-    state.plate = { canvas: snap, ...finished, width: snap.width, height: snap.height };
-  };
-  if (result.bitmap) place(result.bitmap);
-  else if (result.pixels) installPixels(result.pixels, result.width, result.height, place);
-}
-
 
 function drawEscapePlate(source, plate, view, width, height) {
   const blit = escapeSourceBlit(plate, view, width, height);
@@ -2419,68 +2101,6 @@ function drawEscapePlate(source, plate, view, width, height) {
 
 function motionRaster(box) {
   return zoomRaster(box.width, box.height, box.dpr, gpuDrawLimit());
-}
-
-/**
- * Draw one layer of plates for a camera. The finest plate that covers the frame is used, blended in
- * over the plate beneath it while it is new. When no plate covers the whole frame every plate that
- * touches it is drawn, widest first, so the paper never shows through.
- */
-function drawPlateLayer(plates, view, width, height, aspect, alpha, now) {
-  const index = pickPlate(plates, view, aspect);
-  if (index < 0) {
-    ctx.globalAlpha = alpha;
-    for (const plate of plates) drawEscapePlate(plate.canvas, plate.view, view, width, height);
-    return;
-  }
-  const top = plates[index];
-  const age = now - top.born;
-  const under = index > 0 ? plates[index - 1] : null;
-  const clash = under && colorWindowsClash(under.color, top.color);
-  const blend = !clash && age < PLATE_BLEND_MS && index > 0 ? age / PLATE_BLEND_MS : 1;
-  if (blend < 1) {
-    ctx.globalAlpha = alpha;
-    drawEscapePlate(plates[index - 1].canvas, plates[index - 1].view, view, width, height);
-    ctx.globalAlpha = alpha * blend * blend * (3 - 2 * blend);
-  } else {
-    ctx.globalAlpha = alpha;
-  }
-  drawEscapePlate(top.canvas, top.view, view, width, height);
-}
-
-function drawAutoFrame(box, now) {
-  const aspectNow = box.width / Math.max(1, box.height);
-  const covered = pickPlate(state.autoPlates, state.view, aspectNow) >= 0 || Boolean(state.autoFade && state.autoDeep);
-  if (state.gpuHold && !covered) {
-    queueGpuZoom(box);
-    return;
-  }
-  state.gpuHold = false;
-  const dest = displayRaster(box);
-  const width = dest.width;
-  const height = dest.height;
-  const aspect = box.width / Math.max(1, box.height);
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-  }
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "low";
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = PAPER;
-  ctx.fillRect(0, 0, width, height);
-  const fade = state.autoFade;
-  if (fade && state.autoDeep) {
-    const deepView = autoZoomView(state.autoPath, state.autoOctave + state.autoPath.maxOctave);
-    drawPlateLayer(state.autoDeep, deepView, width, height, aspect, 1, now);
-    const t = fade.t;
-    drawPlateLayer(state.autoPlates, state.view, width, height, aspect, t * t * (3 - 2 * t), now);
-  } else {
-    drawPlateLayer(state.autoPlates, state.view, width, height, aspect, 1, now);
-  }
-  ctx.globalAlpha = 1;
-  queueGpuZoom(box);
 }
 
 /** Device pixels of the frame, capped by what the GPU can allocate. */
@@ -2498,18 +2118,6 @@ function displayRaster(box) {
   return { width, height };
 }
 
-function zoomJobSize(box, cap) {
-  const full = displayRaster(box);
-  return zoomPlateSize(full.width, full.height, cap, gpuClock.cost);
-}
-
-function noteGpuCost(ms, width, height, cap) {
-  if (!(ms > 0) || !(width > 0) || !(height > 0) || !(cap > 0)) return;
-  const sample = (ms * 1e6) / (width * height * cap);
-  if (!(sample > 0) || !Number.isFinite(sample)) return;
-  gpuClock.cost = Number.isFinite(gpuClock.cost) ? gpuClock.cost * 0.5 + sample * 0.5 : sample;
-}
-
 function holdShownFrame(dest) {
   if (canvas.width === dest.width && canvas.height === dest.height) return;
   const previous = document.createElement("canvas");
@@ -2525,170 +2133,6 @@ function holdShownFrame(dest) {
   if (previous.width && previous.height) {
     ctx.drawImage(previous, 0, 0, previous.width, previous.height, 0, 0, dest.width, dest.height);
   }
-}
-
-function retirePlate(plate) {
-  if (!plate || plate === state.autoStart) return;
-  if (typeof plate.canvas?.close === "function") plate.canvas.close();
-}
-
-let zoomWorker = null;
-
-function zoomGpuWorker() {
-  if (zoomWorker) return zoomWorker;
-  if (state.zoomGpuOk === false || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") {
-    state.zoomGpuOk = false;
-    return null;
-  }
-  try {
-    const canvas = new OffscreenCanvas(64, 64);
-    const worker = new Worker(new URL("./zoom-gpu-worker.js", import.meta.url), { type: "module" });
-    worker.onmessage = onZoomGpuFrame;
-    worker.onerror = () => {
-      state.zoomJob = null;
-      state.zoomGpuOk = false;
-      if (zoomWorker) {
-        zoomWorker.terminate();
-        zoomWorker = null;
-      }
-    };
-    worker.postMessage({ type: "init", canvas }, [canvas]);
-    zoomWorker = worker;
-    return worker;
-  } catch {
-    zoomWorker = null;
-    state.zoomGpuOk = false;
-    return null;
-  }
-}
-
-/** A sharp frame finished off the page thread. The picture already moving is what it replaces. */
-function onZoomGpuFrame(event) {
-  const message = event.data;
-  if (message?.type === "strip") {
-    paintDeeperStrip(message);
-    return;
-  }
-  if (state.deepen && message?.id === state.deepen.id) {
-    message?.bitmap?.close?.();
-    if (message.failed) {
-      state.deepen = null;
-      return;
-    }
-    requestDeeper();
-    return;
-  }
-  const job = state.zoomJob;
-  if (!job || message?.id !== job.id || !state.autoZoom) {
-    message?.bitmap?.close?.();
-    return;
-  }
-  state.zoomJob = null;
-  if (!message.bitmap || message.failed) {
-    state.zoomMisses = (state.zoomMisses || 0) + 1;
-    if (state.zoomMisses >= 2) state.zoomGpuOk = false;
-    return;
-  }
-  state.zoomMisses = 0;
-  const took = Number(message.ms);
-  const wall = Number(message.wall);
-  state.zoomTook = took > 0 ? took : state.zoomTook;
-  noteGpuCost(took, job.width, job.height, job.cap);
-  state.zoomShare = 1;
-  const elapsed = wall > 0 ? wall : state.zoomTook;
-  state.zoomExpect = Math.max(8, elapsed);
-  placeAutoPlate(message.bitmap, job.view, job.cap, job.color);
-}
-
-/** Ask the worker for the next sharp picture, covering the zoom it will take to arrive. */
-function queueGpuZoom(box) {
-  if (state.zoomJob || !state.autoPath || !state.view || !state.home || state.zoomGpuOk === false) return;
-  const worker = zoomGpuWorker();
-  if (!worker) return;
-  const screen = displayRaster(box);
-  const ahead = state.autoOctave + plateLookahead();
-  const aheadView = autoZoomView(state.autoPath, ahead);
-  if (!gpuDepthMode(state.view, screen.height) || !gpuDepthMode(aheadView, screen.height)) return;
-  const aspect = box.width / Math.max(1, box.height);
-  const from = state.autoOctave;
-  const samples = [];
-  for (let i = 0; i <= 4; i += 1) samples.push(autoZoomView(state.autoPath, from + ((ahead - from) * i) / 4));
-  const cover = { ...coverViews(samples, aspect, plateMargin(from)), flipY: Boolean(state.autoPath.start.flipY) };
-  const deepestSample = samples[samples.length - 1];
-  const wanted = escapeIterationCap(
-    state.fractalId,
-    state.baseDepth || depthValue(),
-    scaleRatio(state.home, deepestSample),
-    scaleLog(state.home) - scaleLog(deepestSample),
-  );
-  const raster = zoomJobSize(box, wanted);
-  const depth = gpuDepthMode(cover, raster.height);
-  if (!depth || (depth !== "deep" && wanted > GPU_ITER_LIMIT)) return;
-  const cap = paceZoomCap(wanted);
-  const job = renderJob(cover);
-  let paint = null;
-  let fit = null;
-  try {
-    fit = zoomPalette(cap);
-    kickZoomPalette(job, raster.width, raster.height, cap, depth);
-    paint = {
-      fractalId: job.fractalId,
-      preset: job.preset,
-      width: raster.width,
-      height: raster.height,
-      cap,
-      paletteId: state.paletteId,
-      depth,
-      floor: fit.floor,
-      top: fit.top,
-    };
-  } catch {
-    paint = null;
-  }
-  if (!paint) return;
-  const id = ++state.zoomSerial;
-  state.zoomJob = {
-    id,
-    view: cover,
-    width: raster.width,
-    height: raster.height,
-    cap,
-    color: Number.isFinite(fit.top) ? { floor: fit.floor | 0, top: fit.top | 0 } : null,
-  };
-  try {
-    worker.postMessage({ type: "render", id, paint });
-  } catch {
-    state.zoomJob = null;
-  }
-}
-
-function placeAutoPlate(snap, view, cap, color = null) {
-  const box = viewBox();
-  const aspect = box.width / Math.max(1, box.height);
-  const finished = plateFrame(view, snap.width, snap.height);
-  const plate = { canvas: snap, view: finished, born: performance.now(), pooled: true, color };
-  if (!plateCovers(finished, state.view, aspect, COVER_SLACK)) {
-    retirePlate(plate);
-    return;
-  }
-  const kept = [];
-  for (const item of state.autoPlates) {
-    if (item === state.autoStart || scaleLess(finished, item.view)) kept.push(item);
-    else retirePlate(item);
-  }
-  kept.push(plate);
-  while (kept.length > AUTO_PLATES_KEPT) {
-    const index = kept[0] === state.autoStart ? 1 : 0;
-    if (kept[index]) retirePlate(kept[index]);
-    kept.splice(index, 1);
-  }
-  state.autoPlates = kept;
-  if (!state.autoStart) state.autoStart = plate;
-  state.autoHold = false;
-  state.samples = snap.width * snap.height;
-  state.shownCap = cap;
-  state.finished = true;
-  state.exploring = false;
 }
 
 /** The parts of the page that change every frame of auto zoom, written only when their text changes. */
@@ -2779,6 +2223,7 @@ canvas.addEventListener("pointerleave", () => {
   state.cursorParam = null;
   state.cursorDirty = false;
   scheduleEscape();
+  renderChrome();
 });
 canvas.addEventListener("dblclick", (event) => {
   if (!canExplore()) return;
@@ -2818,13 +2263,48 @@ zoomOutButton.addEventListener("click", () => {
 });
 zoomResetButton.addEventListener("click", resetExplore);
 autoZoomButton.addEventListener("click", () => {
-  if (state.autoZoom) stopAutoZoom();
+  if (state.zoomQueued) {
+    state.zoomQueued = false;
+    renderChrome();
+  } else if (state.autoZoom) stopAutoZoom();
   else startAutoZoom();
 });
+playbackButton.addEventListener("click", () => autoZoomButton.click());
+function expandZoom(expanded) {
+  frame.classList.toggle("expanded", expanded);
+  fullscreenButton.setAttribute("aria-pressed", String(expanded));
+  fullscreenButton.textContent = expanded ? "Exit fullscreen" : "Fullscreen";
+}
+fullscreenButton.addEventListener("click", async () => {
+  if (frame.classList.contains("expanded")) {
+    expandZoom(false);
+    if (document.fullscreenElement === frame) await document.exitFullscreen();
+  } else {
+    expandZoom(true);
+    // Embedded pages can disallow native fullscreen. Keep the viewport layout.
+    try { await frame.requestFullscreen?.(); } catch { /* viewport mode */ }
+  }
+});
+document.addEventListener("fullscreenchange", () => expandZoom(document.fullscreenElement === frame));
+document.addEventListener("visibilitychange", () => {
+  if (!player) return;
+  const now = performance.now();
+  player.clock.change(now, zoomSpeedInput.value, document.hidden || !state.autoZoom);
+  player.last = now;
+  if (document.hidden) player.invalidate();
+  wakeZoom();
+});
+fullscreenSpeed.addEventListener("input", () => {
+  zoomSpeedInput.value = fullscreenSpeed.value;
+  zoomSpeedInput.dispatchEvent(new Event("input"));
+});
 zoomSpeedInput.addEventListener("input", () => {
+  fullscreenSpeed.value = zoomSpeedInput.value;
+  if (player) player.clock.change(performance.now(), zoomSpeedInput.value, player.clock.paused);
   zoomSpeedOut.textContent = zoomSpeedLabel(zoomSpeedInput.value);
 });
 pinButton.addEventListener("click", () => {
+  if (player) haltAutoZoom();
   state.pinnedTarget = state.pinnedTarget ? null : pinPoint();
   renderChrome();
 });
@@ -2858,7 +2338,10 @@ fractalSelect.addEventListener("change", () => {
 
 paletteSelect.addEventListener("change", () => {
   state.paletteId = paletteSelect.value;
-  if (state.gpu && canExplore() && currentFractal().kind === "escape") scheduleEscape();
+  if (player) {
+    player.invalidate();
+    wakeZoom();
+  } else if (state.gpu && canExplore() && currentFractal().kind === "escape") scheduleEscape();
   else paint();
   renderChrome();
 });
@@ -2935,10 +2418,15 @@ stepButton.addEventListener("click", () => {
 });
 
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && frame.classList.contains("expanded")) {
+    fullscreenButton.click();
+    return;
+  }
   if (event.target.closest("button, input, select, textarea, a")) return;
   if (event.code === "Space") {
     event.preventDefault();
-    toggle();
+    if (player || frame.classList.contains("expanded")) autoZoomButton.click();
+    else toggle();
   } else if (event.code === "ArrowRight") {
     event.preventDefault();
     stepButton.click();
@@ -2948,13 +2436,17 @@ window.addEventListener("keydown", (event) => {
   } else if (event.key === "-" && canExplore()) {
     event.preventDefault();
     zoomOutButton.click();
-  } else if (event.key === "0" && canExplore()) {
+  } else if (event.key === "0" && !zoomResetButton.disabled) {
     event.preventDefault();
     resetExplore();
   }
 });
 
 new ResizeObserver(() => {
+  if (player) {
+    wakeZoom();
+    return;
+  }
   const fractal = currentFractal();
   if (fractal.kind !== "escape") {
     paint();
