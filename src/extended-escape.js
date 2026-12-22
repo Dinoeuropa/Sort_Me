@@ -55,6 +55,12 @@ function seahorseSeries(lx, ly) {
 function periodic(id, view, reference, cap, batch) {
   const { bits, entry, period, cycle } = reference;
   const orbit = reference.orbit.map((v) => fixedToNumber(v, bits));
+  // The Julia fixed point depends on c and need not be strictly inside
+  // the bailout circle. A jump can move by up to 1024√2 · 2^-96 here;
+  // allow more than that plus conversion error before skipping even z₀.
+  if (id === "julia" && Math.hypot(orbit[0], orbit[1]) >= 2 - 16 * Number.EPSILON) {
+    return localEscape(id, view, reference, cap, batch);
+  }
   const growth = Math.log2(Math.hypot(fixedToNumber(cycle[0], bits), fixedToNumber(cycle[2], bits)));
   const exponent = view.scaleExp ?? 0;
   const local = Math.floor(Math.log2(view.scale));
@@ -108,6 +114,34 @@ function periodic(id, view, reference, cap, batch) {
         x = nextX;
         if (++m === entry + period) m = entry;
       }
+    }
+    return escaped(cap);
+  };
+}
+
+// For c=0 (including the fold) the squared radius squares each step.
+// Keep the full product: at 1+iε the entire outward displacement is ε².
+function radial(view, { x, y, bits }, cap) {
+  const offsetBits = bits + (view.scaleExp ?? 0);
+  const shift = BigInt(2 * bits);
+  const one = 1n << shift;
+  return (dx, dy) => {
+    let r2 = (x + fixed(dx, offsetBits)) ** 2n + (y + fixed(dy, offsetBits)) ** 2n;
+    if (r2 <= one) return escaped(cap);
+    const delta = r2 - one;
+    const k = 2 * bits + 1 - delta.toString(2).length;
+    if (k > 64) {
+      // δ = m·2^-k, 1 ≤ m < 2. At step k, log(r²) = 2^k log(1+δ)
+      // differs from m by < 2^(1-k). Only k or k+1 can be the first
+      // escape. Stay in fixed point if rounding could change the choice.
+      const m = fixedToNumber(delta, 2 * bits - k);
+      if (Math.abs(m - Math.LN2 * 2) > 4 * Number.EPSILON) {
+        return escaped(Math.min(cap, m > Math.LN2 * 2 ? k : k + 1));
+      }
+    }
+    for (let n = 0; n < cap; n++) {
+      if (r2 > 4n * one) return escaped(n);
+      r2 = (r2 * r2) >> shift;
     }
     return escaped(cap);
   };
@@ -246,17 +280,23 @@ export function extendedSampler(id, view, cap) {
     || !Number.isSafeInteger(exp) || !Number.isFinite(view.scale) || view.scale <= 0) {
     throw new RangeError("Invalid precision or iteration request");
   }
-  // Include the pixel pitch and guard bits for refinement and iteration.
-  const bits = Math.max(192, Math.ceil(-Math.log2(view.scale) - exp) + 192);
+  const preset = isPresetTarget(id, view);
+  const pureSquare = (id === "julia" || (id === "burning" && ("cx" in view || "cy" in view)))
+    && (view.cx ?? 0) === 0 && (view.cy ?? 0) === 0;
+  // Direct iteration has to retain the square of a pixel at a critical
+  // point, where the first derivative vanishes. The radial path already
+  // operates on unshifted products, and periodic orbits use scaled deltas.
+  const depth = Math.max(0, Math.ceil(-Math.log2(view.scale) - exp));
+  const bits = 192 + (!preset && !pureSquare && id !== "newton" ? 2 * depth : depth);
   // The largest Newton intermediate spans five times the fixed-point width.
   if (bits > (2 ** 30 - 1024) / 6 || exp > 1023) throw new RangeError("Zoom exceeds BigInt capacity");
-  const preset = isPresetTarget(id, view);
   const point = preset ? refine(id, view, bits) : {
     bits,
     x: fixed(view.centerX, bits) + fixed(view.centerXLo ?? 0, bits),
     y: fixed(view.centerY, bits) + fixed(view.centerYLo ?? 0, bits),
   };
-  const sample = id === "newton" ? newton(view, point, cap, preset)
+  const sample = pureSquare ? radial(view, point, cap)
+    : id === "newton" ? newton(view, point, cap, preset)
     : preset ? periodic(id, view, point, cap, batch) : localEscape(id, view, point, cap, batch);
   return (dx, dy) => {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) throw new RangeError("Invalid pixel offset");

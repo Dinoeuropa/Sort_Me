@@ -99,6 +99,46 @@ test("Julia and Burning Ship stay on their repelling cycles past double-double p
   }
 });
 
+test("a Julia reference on the bailout circle cannot skip a pixel already outside", () => {
+  for (const pinned of [false, true]) {
+    const preset = { centerX: 2, centerY: 0, cx: -2, cy: 0, scale: 1, scaleExp: -1250, pinned };
+    const sample = extendedSampler("julia", preset, 256);
+    assert.deepEqual(sample(0.25, 0), { iteration: 0, basin: -1 });
+    assert.equal(sample(0, 1).iteration, 0);
+    assert.equal(sample(0, 0).iteration, 256);
+    assert.equal(sample(-0.25, 0).iteration, 256);
+  }
+  const outside = view("julia", "rabbit", -1250, { cx: -3, cy: 0 });
+  assert.equal(extendedSampler("julia", outside, 256)(0, 0).iteration, 0);
+});
+
+test("tangential Julia offsets keep their squared distance from the unit circle", () => {
+  // With c=0, |z_n|²=(1+2^-2500)^(2^n) for z_0=1+i*2^-1250.
+  // At n=2500 this is just below e; at n=2501 it exceeds 4.
+  for (const pinned of [true, false]) {
+    const preset = { centerX: 1, centerY: 0, cx: 0, cy: 0, scale: 1, scaleExp: -1250, pinned };
+    const sample = extendedSampler("julia", preset, 3000);
+    assert.deepEqual(sample(0, 1), { iteration: 2501, basin: -1 });
+    assert.equal(sample(0, 1.25).iteration, 2500); // log(|z₂₅₀₀|²) ≈ 1.5625 > log(4)
+    assert.equal(sample(0, -0.5).iteration, 2503);
+    assert.equal(sample(-0.25, 0).iteration, 3000);
+    assert.equal(sample(0.25, 0).iteration, 1252);
+    const rotated = { ...preset, centerX: 0, centerY: -1, batchSize: 7 };
+    assert.equal(extendedSampler("julia", rotated, 3000)(1, 0).iteration, 2501);
+    assert.equal(extendedSampler("burning", rotated, 3000)(1, 0).iteration, 2501);
+    const atBailout = extendedSampler("julia", { ...preset, centerX: 2 }, 3000);
+    assert.equal(atBailout(0, 0).iteration, 1);
+    assert.equal(atBailout(0, 1).iteration, 0);
+  }
+});
+
+test("a local Julia orbit retains a quadratic pixel term at its first iterate", () => {
+  const pin = { pinned: true, centerX: 0, centerY: 0, cx: 2, cy: 0, scale: 1, scaleExp: -1250 };
+  const sample = extendedSampler("julia", pin, 256);
+  assert.equal(sample(1, 0).iteration, 1); // 2 + 2^-2500
+  assert.equal(sample(0, 1).iteration, 2); // 2 - 2^-2500
+});
+
 test("Newton offsets near plain and bent poles survive overflow and underflow", () => {
   for (const bend of [{}, { px: 0.1, py: -0.05 }]) {
     let last = 0;
