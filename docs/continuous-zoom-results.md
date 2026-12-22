@@ -23,8 +23,8 @@ and [implementation plan](superpowers/plans/2026-12-22-continuous-zoom.md). Base
    50 and 60 Hz: two completed views before each of 95 post-priming handoffs,
    100 total handoffs, no undersampling, at most two queued and one in progress.
    Cancelled results cannot replace a later job; late bitmaps are closed.
-4. **Sharpness — failed.** SwiftShader missed full source coverage on 31 of 251
-   fullscreen callbacks in the `8c5158a` run. DPR 2 also missed on both software
+4. **Sharpness — failed.** Both 60-second runs lost detail, even when the
+   callback rate approached 60 Hz. DPR 2 also missed on both software
    configurations. A clipped or interpolated image is not counted as full detail.
 5. **Progressive tiles — passed in controlled tests.** The compositor draws
    completed contiguous rows before the last tile. The 53×217 coordinate fixture
@@ -60,6 +60,32 @@ and [implementation plan](superpowers/plans/2026-12-22-continuous-zoom.md). Base
     throughput or memory-pressure behavior on a physical device.
 
 ## Browser measurements
+
+**Sustained run, `e0f088e`.** Classic Mandelbrot, fullscreen 1920×1080,
+DPR 1, speed 50. The callback diagnostic below ran for 60 seconds in each
+browser. Neither run passed. The clock made the expected ~25.9 doublings
+and recorded zero stationary steps on Classic, even after detail was lost.
+
+| Software configuration | Callbacks/s | Player p99 / max (ms) | Undersampled | First soft frame | Doublings |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Chrome `--disable-gpu` | 59.886 | 22.6 / 45.3 | 1,266 | 38.265 s (~94,000×) | 25.910 |
+| SwiftShader | 16.747 | 137.1 / 210.1 | 318 | 19.707 s (~364×) | 25.909 |
+
+Independent RAF traces ran slightly longer (60.50 and 60.28 s): p99/max
+16.8/49.9 ms and 133.4/216.7 ms respectively. Minimum density was 0.098
+and 0.048. Both finished with **reduced detail**. No long page tasks were
+observed. Both traces logged a failed `/favicon.svg` request on refresh;
+a direct request returned HTTP 200. An earlier run during development
+(`d54a2fa` with opening changes / `6a1a700`) also failed: 59.46 / 15.92
+callbacks/s, p99 25.2 / 150.2 ms and 1,235 / 329 soft frames.
+
+**Off-center case — failed continuity.** On CPU-only Mini the panel reached
+4.9× in 5.28 s without an error, but 257/313 samples were below full density
+and 159/313 had zero displayed travel. The target moves out of the old image
+before its replacement arrives. A held image or a stretched edge counts as
+a miss, even if the display catches up to the requested pace later.
+
+### Earlier short runs
 
 `8c5158a`, Classic Mandelbrot, speed 50, fullscreen, DPR 1, approximately ten
 seconds. Intervals are in milliseconds; p99 is the 99th percentile.
@@ -145,9 +171,16 @@ document.querySelector("#zoom-playback").click();
 | `782ce17` → `006d0ee` | `zoom-player`, `zoom-pool`, `fractal-page`: a recording exposed a hard seam. Three edge/hover tests failed, then passed. Resize 8/9 → 9/9, retry 9/10 → 10/10, first-frame travel 10/11 → 11/11, coordinate/early-overlay negative controls 11/13 → 13/13. Second/third worker refusal 2/3 → 3/3 and 3/4 → 4/4; transfer rejection 4/5 → 5/5. |
 | `50bf759`, `41c322f`, `f566196` | `zoom-runtime`, `escape-gpu`, `fractal-page`: deep restart lost 39,863 exponent units and software shader boot ran; both failed then passed. Fullscreen exit gate failed then passed. Stubbing workers left a 1,117 ms stall. Avoiding software settled shaders reduced the immediate panel maximum from 1,088–1,350 ms to 213 ms. A prior GPU-disabled diagnostic emitted two ReadPixels stall warnings. |
 | `06eecfb`, `3e180a5`, `8c5158a` | `zoom-tiles`, `zoom-pool`, `fractal-page`: flat 10³⁰ center tile at ~952 ms → nonuniform at ~3 ms in Node. Browser hot 629 ms → 4.1 ms. Cold batch 96 rows → 1. Click dropped 4/4 → started 4/4 in each software configuration, plus 2/2 reactive fullscreen starts each. Paused pointer sweep retained the player, resolution and depth; resume, exit and reset worked. |
+| `d54a2fa`, `e0f088e` | `zoom-player`, `zoom-runtime`: 5 pan/size cases failed; the first correction still missed the next handoff. Mini's first request fell from 24191×13607 to 2738×1540. An early completion still stalled at 64 ms. Using measured latency produced 33/33 moving frames with a 16 ms simulated producer; 28/28 focused tests passed. A 400 ms producer still has gaps. |
+| `2d22da2`, `5584557` | `zoom-opening`: hidden queued start moved 4.3173 doublings instead of zero. A pending GPU frame could be captured before completion. After correction 3/3 passed, including failed-band fallback. |
+| `6a1a700`, `127a41f` | `zoom-tiles`, `zoom-opening`, `fractal-view`: a nearby pin wrongly selected a preset GPU orbit; 2⁻³⁰ and 2⁻⁴⁸ now select local sampling. Manual navigation produced NaN at exponent −33238; deep manual controls are now unavailable with resume/reset preserved. 20/20 and 68/68 focused tests passed. |
+| `2fc5931`, `e57c07d` | `zoom-player`, `zoom-runtime`: pausing raised a 113 cap to 2096 and darkened the image. Spatial refinement now gives 1.25× sampling without that increase, 27/27 passed. Earlier footage showed brief block artifacts and color changes. At 1.6×, mean luminance before/after pause improved from 32.6/17.1 to 32.7/32.9. At 4× it was 24.4/23.8 (8% fewer bright pixels). At fixed 2.5× it stayed 26.2 across fullscreen toggles. The README assertion in `fractal-page` was updated for the new control description. |
+
+At `e0f088e`, `npm test -- --test-reporter=spec`: **310 passed, 0 failed,
+0 skipped**. These are automated regression checks, not a performance pass.
 
 **Hardware gate still open.** No depth has been verified at the required
 presentation rate. The three 60-second 60 Hz trials (shallow, cold shader
 transition and 10³⁰×) require a physical accelerated browser and presentation
 traces: ≥59 presented fps, 99% intervals ≤18 ms, none >33.4 ms, no blanks,
-stationary steps or density misses. The shorter software tests do not qualify.
+stationary steps or density misses. The software tests do not qualify.
